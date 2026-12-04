@@ -1,0 +1,16 @@
+# OpenCompute runtime + development dependencies (pinned for reproducible builds).
+# Update versions deliberately, then re-run the test suite.
+
+fastapi==0.165.1
+# FastAPI 0.165.1 calls opentelemetry's get_logger() positionally, which breaks
+# with opentelemetry-api 1.46.0. Pin below 1.46 until FastAPI is updated.
+opentelemetry-api==1.45.3
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+psutil==7.2.2
+httpx==0.29.0
+
+# Testing
+pytest==9.2.0
+pytest-asyncio==1.5.0
