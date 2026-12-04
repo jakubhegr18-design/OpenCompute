@@ -1,18 +1,29 @@
-"""Business logic for registering and looking up workers."""
+"""Business logic for registering, heartbeating and ageing out workers."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 
+from .clock import Clock, SystemClock
 from .models import Worker, WorkerRegistration, WorkerStatus
 from .store import WorkerStore
 
 
 class WorkerRegistry:
-    """Coordinates worker registration on top of a ``WorkerStore``."""
+    """Coordinates worker state on top of a ``WorkerStore``."""
 
-    def __init__(self, store: WorkerStore) -> None:
+    def __init__(
+        self,
+        store: WorkerStore,
+        *,
+        clock: Clock | None = None,
+        heartbeat_timeout: timedelta = timedelta(seconds=15),
+    ) -> None:
+        if heartbeat_timeout <= timedelta(0):
+            raise ValueError("heartbeat_timeout must be greater than zero")
         self._store = store
+        self._clock = clock or SystemClock()
+        self._heartbeat_timeout = heartbeat_timeout
 
     def register(
         self,
@@ -20,13 +31,13 @@ class WorkerRegistry:
         *,
         now: datetime | None = None,
     ) -> Worker:
-        """Create and store a worker from validated registration data.
+        """Create and store an online worker from validated registration data.
 
         ``now`` is injectable so tests can assert timestamps deterministically.
         Duplicate IDs are rejected by the store and surface as
         ``DuplicateWorkerError``.
         """
-        timestamp = now or datetime.now(timezone.utc)
+        timestamp = now or self._clock.now()
         worker = Worker(
             **registration.model_dump(),
             status=WorkerStatus.ONLINE,
@@ -36,10 +47,38 @@ class WorkerRegistry:
         self._store.add(worker)
         return worker
 
+    def heartbeat(
+        self,
+        worker_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> Worker | None:
+        """Refresh a worker's ``last_seen_at`` and mark it online.
+
+        Returns ``None`` when the worker is not registered. The store performs
+        the read-modify-write atomically, so a concurrent offline sweep cannot
+        leave a heartbeating worker offline.
+        """
+        return self._store.record_heartbeat(worker_id, now or self._clock.now())
+
+    def mark_stale_workers_offline(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[Worker]:
+        """Mark online workers offline when their last heartbeat is too old."""
+        current_time = now or self._clock.now()
+        cutoff = current_time - self._heartbeat_timeout
+        return self._store.mark_stale_offline(cutoff)
+
     def get(self, worker_id: str) -> Worker | None:
         """Return a worker by ID, or ``None`` if it is not registered."""
         return self._store.get(worker_id)
 
-    def list_workers(self) -> list[Worker]:
-        """Return all registered workers in registration order."""
-        return self._store.list()
+    def list_workers(
+        self,
+        *,
+        status: WorkerStatus | None = None,
+    ) -> list[Worker]:
+        """Return registered workers in registration order, optionally filtered."""
+        return self._store.list(status)

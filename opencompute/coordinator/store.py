@@ -3,14 +3,19 @@
 The API and business logic depend on the ``WorkerStore`` protocol, not on a
 concrete database. Today an in-memory implementation is used; later a SQLite or
 PostgreSQL adapter can implement the same interface without changing routes.
+
+The protocol's heartbeat and stale-worker methods are intentionally atomic.
+That is what prevents an offline sweep from overwriting a heartbeat that is
+being processed concurrently.
 """
 
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 from typing import Protocol
 
-from .models import Worker
+from .models import Worker, WorkerStatus
 
 
 class DuplicateWorkerError(Exception):
@@ -30,16 +35,29 @@ class WorkerStore(Protocol):
     def get(self, worker_id: str) -> Worker | None:
         """Return a worker by ID, or ``None`` if it is unknown."""
 
-    def list(self) -> list[Worker]:
-        """Return all registered workers."""
+    def list(self, status: WorkerStatus | None = None) -> list[Worker]:
+        """Return workers, optionally filtered by status."""
+
+    def record_heartbeat(self, worker_id: str, seen_at: datetime) -> Worker | None:
+        """Atomically mark a worker online and refresh ``last_seen_at``.
+
+        Returns the updated worker, or ``None`` if the ID is unknown.
+        """
+
+    def mark_stale_offline(self, cutoff: datetime) -> list[Worker]:
+        """Atomically mark stale online workers offline.
+
+        A worker is stale when ``last_seen_at <= cutoff``. Returns the workers
+        that transitioned to offline during this call.
+        """
 
 
 class InMemoryWorkerStore:
     """Thread-safe, process-local worker store.
 
-    FastAPI runs synchronous endpoints in a worker thread, so a lock is used
-    even though the GIL makes individual dictionary operations atomic. Data is
-    intentionally lost when the process exits; persistence comes later.
+    FastAPI runs synchronous endpoints in a worker thread, so a lock protects
+    read-modify-write operations. Data is intentionally lost when the process
+    exits; persistence comes later.
     """
 
     def __init__(self) -> None:
@@ -56,8 +74,42 @@ class InMemoryWorkerStore:
         with self._lock:
             return self._workers.get(worker_id)
 
-    def list(self) -> list[Worker]:
+    def list(self, status: WorkerStatus | None = None) -> list[Worker]:
         with self._lock:
-            # Return a copy so callers cannot mutate internal state or iterate
-            # while another request modifies the store.
-            return list(self._workers.values())
+            workers = list(self._workers.values())
+
+        if status is None:
+            return workers
+        return [worker for worker in workers if worker.status is status]
+
+    def record_heartbeat(self, worker_id: str, seen_at: datetime) -> Worker | None:
+        with self._lock:
+            worker = self._workers.get(worker_id)
+            if worker is None:
+                return None
+
+            # Replacing the frozen model keeps stored workers immutable from
+            # the perspective of API callers.
+            updated = worker.model_copy(
+                update={
+                    "last_seen_at": seen_at,
+                    "status": WorkerStatus.ONLINE,
+                }
+            )
+            self._workers[worker_id] = updated
+            return updated
+
+    def mark_stale_offline(self, cutoff: datetime) -> list[Worker]:
+        with self._lock:
+            offline: list[Worker] = []
+            for worker_id, worker in self._workers.items():
+                if (
+                    worker.status is WorkerStatus.ONLINE
+                    and worker.last_seen_at <= cutoff
+                ):
+                    updated = worker.model_copy(
+                        update={"status": WorkerStatus.OFFLINE}
+                    )
+                    self._workers[worker_id] = updated
+                    offline.append(updated)
+            return offline

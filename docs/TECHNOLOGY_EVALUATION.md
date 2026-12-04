@@ -40,8 +40,9 @@ GitHub data at the snapshot:
 | Ray | Distributed task execution and scheduling | **Deferred.** Revisit only if OpenCompute outgrows a single Coordinator. |
 | Flower | Federated learning framework | **Not adopted.** Concepts only; it solves a different problem. |
 
-Foundation stack already in use: FastAPI (MIT), Pydantic (MIT), Uvicorn
-(BSD-3-Clause), psutil (BSD-3-Clause), httpx (BSD-3-Clause), pytest (MIT).
+Foundation stack already in use: FastAPI (MIT), Pydantic and
+pydantic-settings (MIT), Uvicorn (BSD-3-Clause), psutil (BSD-3-Clause), httpx
+(BSD-3-Clause), pytest (MIT).
 `psutil` is installed but not used yet; it is planned for Phase 3 hardware and
 resource reporting.
 
@@ -384,7 +385,7 @@ decision trail is visible.
 - **Outcome:** pinned `opentelemetry-api==1.45.3` because FastAPI 0.165.1 is
   incompatible with 1.46.0. Documented in `requirements.txt`.
 
-### Phase 2, part 1 — worker registration (current)
+### Phase 2, part 1 — worker registration (completed)
 
 - **PAIR:** considered for its node/cluster/engine/model vocabulary, trust
   boundary and eligibility filtering. Not embedded: it is a peer-to-peer
@@ -401,12 +402,31 @@ decision trail is visible.
   validation; implemented only the orchestration-specific registry, with
   storage behind a `WorkerStore` protocol for a future database.
 
-### Phase 2, part 2 — heartbeats and offline detection (planned)
+### Phase 2, part 2 — heartbeats and offline detection (completed)
 
-- **PAIR:** its discovery/pairing model informs trust, but heartbeat semantics
-  are OpenCompute-specific. No dependency.
-- **Ray/Flower:** still not needed. Offline detection is a timestamp policy.
+- **PAIR:** considered again for node liveness. PAIR tracks paired nodes and
+  engine/model availability, but its liveness and trust model is tied to its own
+  peer-to-peer Go services. There is no reusable heartbeat library to adopt.
+  OpenCompute keeps the concept (nodes become ineligible when unresponsive) and
+  implements the policy itself.
+- **Ray:** has node liveness and resource heartbeats inside `raylet`/GCS, but
+  reusing them would mean adopting the entire Ray runtime and scheduler for a
+  timestamp check. Rejected for this phase.
+- **Flower:** its client lifecycle and TLS transport are relevant to future
+  security, but it is a federated-learning runtime, not a heartbeat service.
+  Not adopted.
+- **Dependencies:** none added. The monitor uses the Python standard library
+  (`asyncio`, `logging`) plus the already-installed `pydantic-settings` for
+  environment configuration.
+- **Scalability decision:** one monitor task per Coordinator sweeps a batch of
+  workers instead of creating one timer per worker. `record_heartbeat` and
+  `mark_stale_offline` are atomic store operations, so a concurrent heartbeat
+  cannot be overwritten by a sweep. A future SQL adapter can map these to
+  indexed `UPDATE ... WHERE last_seen_at <= cutoff` statements, avoiding an
+  O(n) scan in Python.
 - **Decision:** extend the existing registry and store; no new framework.
+  Detection latency is timeout plus up to one sweep interval, documented in the
+  API reference rather than hidden.
 
 ### Phase 3 — worker agent (planned)
 
@@ -473,6 +493,10 @@ decision trail is visible.
   stack works, but every new dependency must be tested on 3.14.
 - Authentication and transport security are not implemented yet. The
   Coordinator must stay bound to localhost until they are.
+- Offline detection is sweep-based, so a dead worker can remain `online` for up
+  to one sweep interval after the timeout. This is documented behavior, not a
+  guarantee of instant detection.
+- The current store is in-memory, so all worker state is lost on restart.
 
 ## Sources
 

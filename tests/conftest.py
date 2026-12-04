@@ -3,18 +3,55 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from opencompute.coordinator.config import Settings
 from opencompute.coordinator.main import create_app
 
 
+class FakeClock:
+    """A clock that only moves when a test tells it to."""
+
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def now(self) -> datetime:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
 @pytest.fixture
-def client() -> Iterator[TestClient]:
-    """A fresh Coordinator with an isolated in-memory store for each test."""
-    with TestClient(create_app()) as test_client:
+def fake_clock() -> FakeClock:
+    """Deterministic clock used by the API and monitor tests."""
+    return FakeClock(datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def app(fake_clock: FakeClock) -> FastAPI:
+    """A Coordinator with a fake clock and the background monitor disabled.
+
+    Tests trigger offline sweeps explicitly, so no test sleeps or depends on
+    real wall-clock timing.
+    """
+    settings = Settings(
+        heartbeat_timeout_seconds=15.0,
+        monitor_interval_seconds=5.0,
+        monitor_enabled=False,
+    )
+    return create_app(settings=settings, clock=fake_clock)
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    """A test client bound to the per-test Coordinator."""
+    with TestClient(app) as test_client:
         yield test_client
 
 

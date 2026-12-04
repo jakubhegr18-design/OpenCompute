@@ -8,10 +8,17 @@ Interactive API documentation is then available at http://127.0.0.1:8000/docs
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+
 from fastapi import FastAPI
 
 from .. import __version__
 from . import api
+from .clock import Clock
+from .config import Settings
+from .monitor import OfflineMonitor
 from .registry import WorkerRegistry
 from .store import InMemoryWorkerStore, WorkerStore
 
@@ -19,29 +26,55 @@ DESCRIPTION = """
 The OpenCompute Coordinator tracks worker hardware and availability so that AI
 work can later be routed to suitable machines.
 
-**Current scope (Phase 2, part 1):** worker registration and inspection.
-Heartbeats, offline detection, routing and authentication are not implemented
-yet.
+**Current scope (Phase 2):** worker registration, heartbeats, online/offline
+detection and inspection. Task assignment, routing and authentication are not
+implemented yet.
 
 Workers carry a `simulated` flag so virtual workers on the development machine
 are clearly distinguishable from real computers.
+
+A background monitor marks workers offline when they stop sending heartbeats.
+The timeout and sweep interval are configurable with
+`OPENCOMPUTE_HEARTBEAT_TIMEOUT_SECONDS` and
+`OPENCOMPUTE_MONITOR_INTERVAL_SECONDS`.
 """.strip()
 
 
-def create_app(*, store: WorkerStore | None = None) -> FastAPI:
+def create_app(
+    *,
+    store: WorkerStore | None = None,
+    settings: Settings | None = None,
+    clock: Clock | None = None,
+) -> FastAPI:
     """Create the Coordinator application.
 
-    ``store`` is injectable so tests (and a future database adapter) can supply
-    their own persistence implementation.
+    ``store``, ``settings`` and ``clock`` are injectable so tests (and a future
+    database adapter) can supply their own implementations.
     """
+    resolved_settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        monitor: OfflineMonitor = app.state.monitor
+        if resolved_settings.monitor_enabled:
+            monitor.start()
+        try:
+            yield
+        finally:
+            # Always stop the task, including on startup failures or reload.
+            await monitor.stop()
+
     app = FastAPI(
         title="OpenCompute Coordinator",
         version=__version__,
         description=DESCRIPTION,
+        lifespan=lifespan,
         openapi_tags=[
             {
                 "name": "workers",
-                "description": "Register and inspect compute workers.",
+                "description": (
+                    "Register, inspect and heartbeat compute workers."
+                ),
             },
             {
                 "name": "system",
@@ -50,7 +83,20 @@ def create_app(*, store: WorkerStore | None = None) -> FastAPI:
         ],
     )
 
-    app.state.registry = WorkerRegistry(store or InMemoryWorkerStore())
+    registry = WorkerRegistry(
+        store or InMemoryWorkerStore(),
+        clock=clock,
+        heartbeat_timeout=timedelta(
+            seconds=resolved_settings.heartbeat_timeout_seconds
+        ),
+    )
+
+    app.state.settings = resolved_settings
+    app.state.registry = registry
+    app.state.monitor = OfflineMonitor(
+        registry,
+        interval_seconds=resolved_settings.monitor_interval_seconds,
+    )
     app.include_router(api.router)
 
     @app.get("/health", tags=["system"], summary="Coordinator health check")

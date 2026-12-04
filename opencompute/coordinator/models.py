@@ -26,8 +26,8 @@ Tag = Annotated[
 class WorkerStatus(StrEnum):
     """Lifecycle state of a worker.
 
-    ``OFFLINE`` is defined now so the public model stays stable when heartbeat
-    tracking and offline detection are added in Phase 2, part 2.
+    ``OFFLINE`` is set by the background monitor when a worker stops sending
+    heartbeats. A later heartbeat marks it online again.
     """
 
     ONLINE = "online"
@@ -103,8 +103,5 @@ class Worker(WorkerRegistration):
         description="UTC timestamp when the worker first registered."
     )
     last_seen_at: datetime = Field(
-        description=(
-            "UTC timestamp of the last contact. Heartbeats will update this in "
-            "Phase 2, part 2."
-        )
+        description="UTC timestamp of the last heartbeat or registration."
     )
