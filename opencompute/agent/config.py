@@ -4,7 +4,7 @@ Values can be overridden with environment variables prefixed with
 ``OPENCOMPUTE_AGENT_``:
 
     OPENCOMPUTE_AGENT_COORDINATOR_URL      (default http://127.0.0.1:8000)
-    OPENCOMPUTE_AGENT_WORKER_ID            (default pc1)
+    OPENCOMPUTE_AGENT_WORKER_ID            (default generated per machine)
     OPENCOMPUTE_AGENT_DISPLAY_NAME         (default OpenCompute worker)
     OPENCOMPUTE_AGENT_SIMULATED            (default false)
     OPENCOMPUTE_AGENT_TAGS                 (JSON array, default [])
@@ -19,6 +19,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ..coordinator.models import WORKER_ID_PATTERN, Tag
+from .machine_id import generate_worker_id
 
 
 class AgentSettings(BaseSettings):
@@ -34,9 +35,12 @@ class AgentSettings(BaseSettings):
         description="Base URL of the Coordinator.",
     )
     worker_id: str = Field(
-        default="pc1",
+        default_factory=generate_worker_id,
         pattern=WORKER_ID_PATTERN,
-        description="Unique worker ID used with the Coordinator.",
+        description=(
+            "Unique worker ID used with the Coordinator. By default it is a "
+            "stable hash derived from a local machine identifier."
+        ),
     )
     display_name: str = Field(
         default="OpenCompute worker",

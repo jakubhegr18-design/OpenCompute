@@ -181,7 +181,7 @@ Agent settings can also come from environment variables:
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `OPENCOMPUTE_AGENT_COORDINATOR_URL` | `http://127.0.0.1:8000` | Coordinator base URL |
-| `OPENCOMPUTE_AGENT_WORKER_ID` | `pc1` | Unique worker ID |
+| `OPENCOMPUTE_AGENT_WORKER_ID` | generated `worker-<hash>` | Stable machine-specific worker ID |
 | `OPENCOMPUTE_AGENT_DISPLAY_NAME` | `OpenCompute worker` | Display name |
 | `OPENCOMPUTE_AGENT_SIMULATED` | `false` | `true` for simulated workers |
 | `OPENCOMPUTE_AGENT_TAGS` | `[]` | JSON array, e.g. `'["gpu","local"]'` |
@@ -191,6 +191,13 @@ Agent settings can also come from environment variables:
 
 The heartbeat interval must be shorter than the Coordinator heartbeat timeout
 (15 seconds by default), otherwise the worker will keep going offline.
+
+If you do not set a worker ID, the agent generates a stable machine-specific
+one such as `worker-4f2c9a1b7e30`. It is a truncated hash of a local machine
+identifier, so it stays the same across restarts and does not expose the
+hostname or MAC address. Two computers therefore do not collide by default. If
+the ID is already registered, the agent stops instead of taking over another
+worker's registration; stop the other agent or choose a different `--worker-id`.
 
 ### Run tests and lint
 
@@ -254,6 +261,8 @@ ourselves.
 - The agent has no daemon/service integration and runs in the foreground.
 - The agent's heartbeat interval is fixed and must be shorter than the
   Coordinator timeout.
+- If a worker ID is already registered, the agent stops rather than sending
+  heartbeats for an ID it does not own.
 
 ## License
 

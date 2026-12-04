@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -13,7 +15,7 @@ def test_defaults_are_local_and_real() -> None:
     settings = AgentSettings(_env_file=None)
 
     assert settings.coordinator_url == "http://127.0.0.1:8000"
-    assert settings.worker_id == "pc1"
+    assert re.fullmatch(r"worker-[0-9a-f]{12}", settings.worker_id)
     assert settings.simulated is False
     assert settings.tags == []
     assert settings.heartbeat_interval_seconds == 5.0

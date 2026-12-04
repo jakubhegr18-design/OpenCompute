@@ -20,6 +20,7 @@ NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 def make_settings(**overrides: object) -> AgentSettings:
     values: dict[str, object] = {
+        "worker_id": "pc1",
         "heartbeat_interval_seconds": 0.001,
         "retry_interval_seconds": 0.001,
     }
@@ -119,17 +120,29 @@ def test_register_only_does_not_heartbeat() -> None:
     assert client.heartbeats == []
 
 
-def test_conflict_is_treated_as_already_registered() -> None:
-    stop = threading.Event()
+def test_conflict_stops_without_sending_heartbeats() -> None:
     client = FakeClient(
         register_errors=[CoordinatorResponseError(409, "already registered")],
-        stop_event=stop,
-        stop_after_heartbeats=1,
     )
     agent = WorkerAgent(client, make_settings(), detector=make_hardware)  # type: ignore[arg-type]
 
-    assert agent.run(stop) is True
+    assert agent.run() is False
     assert len(client.registrations) == 1
+    assert client.heartbeats == []
+
+
+def test_conflict_during_reregistration_stops_without_more_heartbeats() -> None:
+    stop = threading.Event()
+    client = FakeClient(
+        register_errors=[None, CoordinatorResponseError(409, "already registered")],
+        heartbeat_errors=[CoordinatorResponseError(404, "not found")],
+        stop_event=stop,
+        stop_after_heartbeats=5,
+    )
+    agent = WorkerAgent(client, make_settings(), detector=make_hardware)  # type: ignore[arg-type]
+
+    assert agent.run(stop) is False
+    assert len(client.registrations) == 2
     assert client.heartbeats == ["pc1"]
 
 

@@ -60,7 +60,7 @@ follow, which is expected for `--once`.
 | Option | Meaning |
 |---|---|
 | `--coordinator-url URL` | Coordinator base URL |
-| `--worker-id ID` | Unique worker ID |
+| `--worker-id ID` | Unique worker ID (default: generated per machine) |
 | `--display-name NAME` | Human-readable name |
 | `--simulated` / `--no-simulated` | Mark the worker as simulated or real |
 | `--heartbeat-interval SECONDS` | Seconds between heartbeats |
@@ -75,7 +75,7 @@ Every setting can be supplied with an environment variable prefixed with
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `OPENCOMPUTE_AGENT_COORDINATOR_URL` | `http://127.0.0.1:8000` | Coordinator base URL |
-| `OPENCOMPUTE_AGENT_WORKER_ID` | `pc1` | Unique worker ID |
+| `OPENCOMPUTE_AGENT_WORKER_ID` | generated `worker-<hash>` | Stable machine-specific worker ID |
 | `OPENCOMPUTE_AGENT_DISPLAY_NAME` | `OpenCompute worker` | Display name |
 | `OPENCOMPUTE_AGENT_SIMULATED` | `false` | `true` for simulated workers |
 | `OPENCOMPUTE_AGENT_TAGS` | `[]` | JSON array, e.g. `'["gpu","local"]'` |
@@ -108,6 +108,24 @@ uvicorn opencompute.coordinator.main:app --reload
 python -m opencompute.agent --heartbeat-interval 2
 ```
 
+## Worker identity
+
+If neither `--worker-id` nor `OPENCOMPUTE_AGENT_WORKER_ID` is set, the agent
+generates an ID such as `worker-4f2c9a1b7e30`. It is the first 12 hex characters
+of a SHA-256 hash over a stable local machine identifier, so:
+
+- The same computer keeps the same ID across restarts.
+- Two computers normally get different IDs without any configuration.
+- The raw machine identifier is never sent to the Coordinator.
+
+The machine identifier comes from the Windows `MachineGuid` registry value, the
+Linux `/etc/machine-id` file, or hostname plus the node value as a fallback. If
+none can be read, the agent falls back to a random ID and warns that it will not
+be stable; pass `--worker-id` in that case.
+
+Because the default is machine-specific, do not copy it between computers. Pass
+`--worker-id` when you want a human-friendly name such as `pc1`.
+
 ## What the agent sends
 
 The agent calls `detect_hardware()` from `opencompute.hardware` **once** at
@@ -137,7 +155,7 @@ missing fields.
 |---|---|
 | Coordinator unreachable during registration | Logs a warning and retries every `retry_interval_seconds` |
 | Coordinator returns 5xx during registration | Retries |
-| Coordinator returns 409 Conflict | Treats the worker as already registered and starts heartbeats |
+| Coordinator returns 409 Conflict | Logs a clear error and exits with status 1. No heartbeat is sent |
 | Coordinator returns another 4xx during registration | Logs the rejection and exits with status 1 |
 | Heartbeat returns 404 | The Coordinator lost its in-memory state; the agent re-registers immediately |
 | Heartbeat returns another 4xx | Logs the rejection and exits with status 1 |
@@ -145,8 +163,13 @@ missing fields.
 | Ctrl+C (`SIGINT`) | Stops cleanly between heartbeats |
 | `SIGTERM` on POSIX | Stops cleanly between heartbeats |
 
-A 409 is treated as success because the Coordinator store is in memory and an
-agent restart must not fail just because a previous registration still exists.
+A 409 is never treated as success. Heartbeating an ID that belongs to another
+worker would make that machine appear alive under an identity this agent does
+not own, so the agent stops instead. The Coordinator store is in memory, so a
+Coordinator restart clears registrations and the next registration normally
+succeeds. If a 409 still occurs, stop the other agent using that ID or choose a
+different `--worker-id`.
+
 The Coordinator does not currently support updating hardware for an existing
 worker ID; use a new ID or restart the Coordinator if the hardware description
 changed.

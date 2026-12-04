@@ -6,8 +6,9 @@ not monitor resources, execute tasks or run inference.
 
 Failure policy:
 
-- Registration 409 Conflict means the worker is already known (for example
-  after an agent restart), so heartbeats continue.
+- Registration 409 Conflict stops the agent. The ID belongs to another worker,
+  and heartbeating it would make that worker look alive under an identity this
+  agent does not own.
 - Registration 4xx errors are permanent and stop the agent.
 - Network errors and 5xx responses are retried.
 - A heartbeat 404 means the Coordinator lost its in-memory state; the agent
@@ -102,11 +103,14 @@ class WorkerAgent:
                 worker = self._client.register(registration)
             except CoordinatorResponseError as exc:
                 if exc.status_code == 409:
-                    LOGGER.info(
-                        "Worker '%s' is already registered; continuing with heartbeats",
+                    LOGGER.error(
+                        "Worker ID '%s' is already registered with the "
+                        "Coordinator. Refusing to take over another worker's ID, "
+                        "and no heartbeats will be sent. Stop the other agent "
+                        "using this ID or choose a different --worker-id.",
                         worker_id,
                     )
-                    return True
+                    return False
                 if 400 <= exc.status_code < 500:
                     LOGGER.error(
                         "Coordinator rejected worker '%s': %s",

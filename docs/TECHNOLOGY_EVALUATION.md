@@ -477,9 +477,14 @@ decision trail is visible.
   server internals. Reusing them avoids a second schema that could drift, while
   the agent still has no dependency on FastAPI, Uvicorn or the registry.
 - **Registration/retry semantics:** network errors and 5xx responses are
-  retried; 4xx responses are permanent; 409 is treated as "already registered"
-  so an agent restart survives the Coordinator's in-memory state. A heartbeat
-  404 triggers immediate re-registration after a Coordinator restart.
+  retried; 4xx responses are permanent. A 409 stops the agent because the ID is
+  owned by another worker, and heartbeating it would impersonate that worker. A
+  heartbeat 404 triggers immediate re-registration after a Coordinator restart.
+- **Worker identity:** a shared default ID such as `pc1` would make collisions
+  likely on multi-machine networks. The default is now a stable truncated hash
+  of a local machine identifier, so it survives restarts, differs between
+  computers and does not expose the raw identifier. `--worker-id` remains the
+  explicit override.
 - **Hardware mapping:** detection happens once. The agent maps the snapshot to
   the existing registration model and refuses to start if required fields are
   missing, rather than inventing values. Because that model describes one GPU,
