@@ -459,8 +459,36 @@ decision trail is visible.
   unavailable values. No new dependency; no Coordinator changes.
 - **Future:** Ollama `/api/tags` and `/api/ps`, and llama.cpp `/props` and
   `/metrics`, remain Phase 7 integration points. The Worker Agent (Phase 3.2)
-  will reuse this module to populate registration data; live monitoring and
+  reuses this module to populate registration data; live monitoring and
   resource limits remain Phase 3.3.
+
+### Phase 3, part 2 — worker agent (completed)
+
+- **httpx (already installed, BSD-3-Clause):** chosen as the Coordinator HTTP
+  client. It was already present for tests, supports explicit timeouts and is
+  easy to drive with a mock transport. No dependency was added.
+- **Requests:** rejected. It would add a dependency that duplicates httpx for a
+  single client use case.
+- **aiohttp / async agent:** rejected. One worker agent sends one HTTP request
+  every few seconds; a synchronous loop is simpler to reason about, test and
+  shut down. The Coordinator remains async and handles concurrency server-side.
+- **Contract reuse:** the agent imports `WorkerRegistration` and `Worker` from
+  `opencompute.coordinator.models`. These are the public wire contract, not
+  server internals. Reusing them avoids a second schema that could drift, while
+  the agent still has no dependency on FastAPI, Uvicorn or the registry.
+- **Registration/retry semantics:** network errors and 5xx responses are
+  retried; 4xx responses are permanent; 409 is treated as "already registered"
+  so an agent restart survives the Coordinator's in-memory state. A heartbeat
+  404 triggers immediate re-registration after a Coordinator restart.
+- **Hardware mapping:** detection happens once. The agent maps the snapshot to
+  the existing registration model and refuses to start if required fields are
+  missing, rather than inventing values. Because that model describes one GPU,
+  the first detected GPU is reported; the hardware package still exposes all
+  GPUs for a future contract.
+- **Scheduling and clustering:** Ray and Flower remain unnecessary. The agent is
+  a client of the existing registry, not a cluster runtime.
+- **Decision:** no new dependency and no Coordinator API change. The agent is a
+  separate foreground package under `opencompute/agent/`.
 
 ### Phase 4 — simulation (planned)
 
@@ -521,7 +549,14 @@ decision trail is visible.
 - Offline detection is sweep-based, so a dead worker can remain `online` for up
   to one sweep interval after the timeout. This is documented behavior, not a
   guarantee of instant detection.
-- The current store is in-memory, so all worker state is lost on restart.
+- The current store is in-memory, so all worker state is lost on restart. The
+  Worker Agent recovers by re-registering after a heartbeat 404, but the
+  Coordinator still cannot preserve worker history across restarts.
+- The Worker Agent reports one GPU because the registration contract describes
+  one GPU. Multi-GPU workers need a future schema change.
+- The Worker Agent has no service/daemon integration, no adaptive heartbeat
+  interval and no authentication yet. It must stay on localhost or a trusted
+  network until Phase 6.
 
 ## Sources
 

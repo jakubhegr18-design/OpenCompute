@@ -218,6 +218,20 @@ Invoke-RestMethod -Method Post `
     -Body $body
 ```
 
+### Register a real worker with the Worker Agent
+
+The Worker Agent detects this computer's hardware and fills in the registration
+body automatically. Keep the Coordinator running and use a second window:
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+python -m opencompute.agent --worker-id pc1 --display-name "PC1" --heartbeat-interval 5
+```
+
+See [WORKER_AGENT.md](WORKER_AGENT.md) for options, environment variables and
+failure behavior.
+
 ### List workers
 
 ```powershell

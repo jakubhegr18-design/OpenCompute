@@ -1,0 +1,204 @@
+# Worker Agent (Phase 3.2)
+
+The Worker Agent turns one computer into an OpenCompute worker. It detects the
+local hardware, registers with the Coordinator and keeps the registration alive
+with heartbeats.
+
+It is deliberately limited in this phase:
+
+- It **does** detect hardware, register and heartbeat.
+- It does **not** monitor changing resource usage, execute tasks or run
+  inference. Those are Phase 3.3 and later.
+
+The agent lives in `opencompute/agent/` and is separate from the Coordinator,
+which lives in `opencompute/coordinator/`.
+
+## Prerequisites
+
+1. Python and the project environment are set up (see the README).
+2. The Coordinator is running and reachable, by default at
+   `http://127.0.0.1:8000`.
+3. The Coordinator heartbeat timeout is longer than the agent's heartbeat
+   interval. With the defaults, the Coordinator timeout is 15 seconds and the
+   agent sends a heartbeat every 5 seconds.
+
+No administrator rights are needed.
+
+## Run the agent
+
+Start the Coordinator in one PowerShell window:
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+uvicorn opencompute.coordinator.main:app --reload
+```
+
+Start the agent in a second window:
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+python -m opencompute.agent --worker-id pc1 --display-name "PC1" --heartbeat-interval 5
+```
+
+The agent logs registration, heartbeat failures and recovery attempts, then
+keeps running until you press **Ctrl+C**. Accepted heartbeats are logged only at
+`DEBUG` level to keep the output readable.
+
+To register once and exit (useful as a smoke test):
+
+```powershell
+python -m opencompute.agent --worker-id pc1-once --once
+```
+
+The worker will go offline after the Coordinator timeout because no heartbeats
+follow, which is expected for `--once`.
+
+### Command-line options
+
+| Option | Meaning |
+|---|---|
+| `--coordinator-url URL` | Coordinator base URL |
+| `--worker-id ID` | Unique worker ID |
+| `--display-name NAME` | Human-readable name |
+| `--simulated` / `--no-simulated` | Mark the worker as simulated or real |
+| `--heartbeat-interval SECONDS` | Seconds between heartbeats |
+| `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+| `--once` | Register once and exit |
+
+## Configuration with environment variables
+
+Every setting can be supplied with an environment variable prefixed with
+`OPENCOMPUTE_AGENT_`:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `OPENCOMPUTE_AGENT_COORDINATOR_URL` | `http://127.0.0.1:8000` | Coordinator base URL |
+| `OPENCOMPUTE_AGENT_WORKER_ID` | `pc1` | Unique worker ID |
+| `OPENCOMPUTE_AGENT_DISPLAY_NAME` | `OpenCompute worker` | Display name |
+| `OPENCOMPUTE_AGENT_SIMULATED` | `false` | `true` for simulated workers |
+| `OPENCOMPUTE_AGENT_TAGS` | `[]` | JSON array, e.g. `'["gpu","local"]'` |
+| `OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS` | `5` | Heartbeat interval |
+| `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
+| `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
+
+Command-line options override environment variables.
+
+Example:
+
+```powershell
+$env:OPENCOMPUTE_AGENT_WORKER_ID = "pc1"
+$env:OPENCOMPUTE_AGENT_DISPLAY_NAME = "PC1"
+$env:OPENCOMPUTE_AGENT_SIMULATED = "false"
+$env:OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS = "5"
+python -m opencompute.agent
+```
+
+If the Coordinator uses a shorter timeout for testing, shorten the heartbeat
+interval too:
+
+```powershell
+# Coordinator window
+$env:OPENCOMPUTE_HEARTBEAT_TIMEOUT_SECONDS = "5"
+$env:OPENCOMPUTE_MONITOR_INTERVAL_SECONDS = "1"
+uvicorn opencompute.coordinator.main:app --reload
+
+# Agent window
+python -m opencompute.agent --heartbeat-interval 2
+```
+
+## What the agent sends
+
+The agent calls `detect_hardware()` from `opencompute.hardware` **once** at
+startup, then maps the result to the Coordinator registration contract:
+
+| Coordinator field | Source |
+|---|---|
+| `cpu_model` | `hardware.cpu.model` |
+| `physical_cores` | `hardware.cpu.physical_cores` |
+| `logical_cores` | `hardware.cpu.logical_cores` |
+| `total_ram_mb` | `hardware.memory.total_mb` |
+| `gpu_model` | First detected GPU's name, if any |
+| `vram_mb` | First detected GPU's total VRAM, if any |
+| `agent_version` | `opencompute.__version__` |
+
+The Coordinator registration model currently describes **one** GPU, so the
+agent reports the first detected GPU. Multi-GPU hardware is still detected by
+the hardware package; a future contract can carry the full list.
+
+If a required value (CPU model, core counts or total RAM) is unavailable, the
+agent refuses to start rather than inventing a value. The error names the
+missing fields.
+
+## Failure behavior
+
+| Event | Agent behavior |
+|---|---|
+| Coordinator unreachable during registration | Logs a warning and retries every `retry_interval_seconds` |
+| Coordinator returns 5xx during registration | Retries |
+| Coordinator returns 409 Conflict | Treats the worker as already registered and starts heartbeats |
+| Coordinator returns another 4xx during registration | Logs the rejection and exits with status 1 |
+| Heartbeat returns 404 | The Coordinator lost its in-memory state; the agent re-registers immediately |
+| Heartbeat returns another 4xx | Logs the rejection and exits with status 1 |
+| Heartbeat fails with a network error or 5xx | Logs a warning and retries on the next interval |
+| Ctrl+C (`SIGINT`) | Stops cleanly between heartbeats |
+| `SIGTERM` on POSIX | Stops cleanly between heartbeats |
+
+A 409 is treated as success because the Coordinator store is in memory and an
+agent restart must not fail just because a previous registration still exists.
+The Coordinator does not currently support updating hardware for an existing
+worker ID; use a new ID or restart the Coordinator if the hardware description
+changed.
+
+## Example output
+
+```text
+2026-12-04 20:44:20,590 INFO opencompute.agent.runner: Registering worker 'pc1' with the Coordinator at http://127.0.0.1:8000
+2026-12-04 20:44:20,603 INFO opencompute.agent.runner: Registered worker 'pc1' (status=online)
+2026-12-04 20:44:20,604 INFO opencompute.agent.runner: Sending heartbeats every 5.0s
+```
+
+`DEBUG` additionally logs every accepted heartbeat.
+
+## Verify from PowerShell
+
+While the agent is running, in a third window:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/workers/pc1" |
+    Select-Object worker_id, simulated, status, hardware
+
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/workers?status=online" |
+    Format-Table worker_id, simulated, status
+```
+
+Stop the agent and wait longer than the Coordinator timeout; the same worker
+should become `offline`. Restart the agent and it should return to `online`.
+
+## Limitations
+
+- **No resource monitoring.** Hardware is detected once; CPU/RAM/GPU
+  utilization is not re-read. Phase 3.3 adds this.
+- **One GPU in the registration contract.** Only the first GPU is sent.
+- **No hardware updates for an existing worker ID.** The Coordinator has no
+  update endpoint yet.
+- **In-memory Coordinator.** Restarting the Coordinator forgets workers; the
+  agent recovers by re-registering after a heartbeat 404.
+- **No authentication or TLS.** Keep both processes on localhost or a trusted
+  network until Phase 6.
+- **No daemon/service integration.** The agent is a foreground process.
+- **Heartbeat timing is not adaptive.** The interval is fixed; it must be
+  shorter than the Coordinator timeout or the worker will flap.
+- **Ctrl+C is the clean shutdown path.** On Windows, `TerminateProcess` (for
+  example `Stop-Process`) does not run the graceful shutdown handler.
+
+## Tests
+
+Agent tests use a fake HTTP transport and a scriptable client; no Coordinator
+or network is required:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+ruff check .
+```

@@ -3,11 +3,12 @@
 An open-source distributed AI computing platform that connects computers and
 coordinates their computing resources for AI workloads.
 
-> Status: **Phase 3.1 complete** — CPU, RAM and NVIDIA GPU hardware detection.
-> The Coordinator from Phase 2 (registration, heartbeats, online/offline
-> detection) is complete. The real Worker Agent, networking, live resource
-> monitoring, task routing, inference and authentication are **not implemented
-> yet**. No performance or environmental benefit is claimed.
+> Status: **Phase 3.2 complete** — the Worker Agent detects hardware, registers
+> with the Coordinator and sends heartbeats.
+> The Coordinator from Phase 2 and hardware detection from Phase 3.1 are
+> complete. Multi-computer networking, live resource monitoring, task routing,
+> inference and authentication are **not implemented yet**. No performance or
+> environmental benefit is claimed.
 
 ## Goals
 
@@ -40,7 +41,18 @@ The hardware detector can also run on its own on any computer:
 - Detect one or more NVIDIA GPUs and their VRAM and utilization figures.
 
 Hardware detection is read-only, makes no network requests and never registers
-a worker by itself, so the future Worker Agent can reuse it unchanged.
+a worker by itself.
+
+The Worker Agent builds on that detection. On one computer it can:
+
+- Detect CPU, RAM and NVIDIA GPU information once at startup.
+- Register a real or simulated worker with the Coordinator.
+- Send heartbeats on a configurable interval.
+- Retry when the Coordinator is temporarily unavailable.
+- Re-register automatically if the Coordinator restarts and forgets the worker.
+
+The agent is a foreground process in this phase. It does not monitor changing
+resource usage, execute tasks or run inference yet.
 
 ## Project structure
 
@@ -55,6 +67,13 @@ opencompute/
     monitor.py    # background offline detector
     registry.py   # registration, heartbeat and ageing logic
     store.py      # WorkerStore protocol + in-memory implementation
+  agent/
+    __init__.py   # public agent API
+    __main__.py   # python -m opencompute.agent
+    client.py     # Coordinator HTTP client and typed errors
+    config.py     # environment/CLI settings
+    mapping.py    # detected hardware -> registration payload
+    runner.py     # register + heartbeat lifecycle
   hardware/
     __init__.py   # public hardware detection API
     __main__.py   # python -m opencompute.hardware (JSON output)
@@ -70,6 +89,7 @@ tests/            # pytest unit, API and concurrency tests
 docs/
   API.md                      # endpoint reference and PowerShell examples
   HARDWARE_DETECTION.md       # hardware detection methods and output
+  WORKER_AGENT.md             # agent setup, configuration and behavior
   TECHNOLOGY_EVALUATION.md    # evaluation of PAIR, Ollama, llama.cpp, etc.
 ```
 
@@ -139,6 +159,39 @@ This prints a JSON snapshot of the local CPU, RAM and NVIDIA GPUs. It needs no
 Coordinator, no network connection and no administrator rights. Values that
 cannot be read are reported as `null` rather than guessed.
 
+### Run the Worker Agent
+
+With the Coordinator already running in another window:
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+python -m opencompute.agent --worker-id pc1 --display-name "PC1" --heartbeat-interval 5
+```
+
+The agent detects this computer's hardware, registers, and keeps the worker
+online until you press **Ctrl+C**. To register once and exit:
+
+```powershell
+python -m opencompute.agent --worker-id pc1-once --once
+```
+
+Agent settings can also come from environment variables:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `OPENCOMPUTE_AGENT_COORDINATOR_URL` | `http://127.0.0.1:8000` | Coordinator base URL |
+| `OPENCOMPUTE_AGENT_WORKER_ID` | `pc1` | Unique worker ID |
+| `OPENCOMPUTE_AGENT_DISPLAY_NAME` | `OpenCompute worker` | Display name |
+| `OPENCOMPUTE_AGENT_SIMULATED` | `false` | `true` for simulated workers |
+| `OPENCOMPUTE_AGENT_TAGS` | `[]` | JSON array, e.g. `'["gpu","local"]'` |
+| `OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS` | `5` | Heartbeat interval |
+| `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
+| `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
+
+The heartbeat interval must be shorter than the Coordinator heartbeat timeout
+(15 seconds by default), otherwise the worker will keep going offline.
+
 ### Run tests and lint
 
 ```powershell
@@ -156,6 +209,9 @@ See [docs/HARDWARE_DETECTION.md](docs/HARDWARE_DETECTION.md) for how CPU, RAM
 and GPU values are detected, which fields are optional, and how to interpret
 the output.
 
+See [docs/WORKER_AGENT.md](docs/WORKER_AGENT.md) for agent setup, all command
+line options, failure behavior and limitations.
+
 ## Technology evaluation
 
 See [docs/TECHNOLOGY_EVALUATION.md](docs/TECHNOLOGY_EVALUATION.md) for the
@@ -171,7 +227,7 @@ ourselves.
    - Part 2: heartbeats and offline detection — done
 3. Worker agent
    - Part 1: hardware detection — done
-   - Part 2: register with the Coordinator and send heartbeats — not started
+   - Part 2: register with the Coordinator and send heartbeats — done
    - Part 3: live resource monitoring and limits — not started
 4. Simulation: multiple virtual workers on PC1
 5. Intelligent routing
@@ -191,7 +247,63 @@ ourselves.
 - Only NVIDIA GPUs are detected. AMD and Intel GPUs are not supported yet.
 - NVML (`pynvml`) is optional and not installed by default; without it the
   detector falls back to `nvidia-smi`.
+- The agent reports only the first detected GPU because the Coordinator
+  registration contract currently describes one GPU.
+- The Coordinator cannot update hardware for an existing worker ID; use a new
+  ID or restart the Coordinator if the hardware description changes.
+- The agent has no daemon/service integration and runs in the foreground.
+- The agent's heartbeat interval is fixed and must be shorter than the
+  Coordinator timeout.
 
 ## License
 
-To be decided.
+OpenCompute is released under the **MIT License**. See [LICENSE](LICENSE).
+
+The MIT License allows private, commercial and open-source use, modification
+and redistribution, provided the copyright notice and permission notice are
+kept. The software is provided **without warranty of any kind**.
+
+## Credits
+
+- Created and maintained by **Jakub Hegr** ([@jakubhegr18-design](https://github.com/jakubhegr18-design)).
+- Built with open-source packages including FastAPI, Uvicorn, Pydantic,
+  pydantic-settings, psutil, httpx and OpenTelemetry. See
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for versions, licenses and
+  attribution.
+- Design research references NVIDIA PAIR, Ollama, llama.cpp, LocalAI, exo,
+  Petals, Ray and Flower. These projects are **not bundled** with OpenCompute
+  and no source code from them has been copied into this repository.
+
+## Third-party notices
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for:
+
+- Runtime, transitive and development dependency licenses.
+- Attribution for evaluated projects.
+- Trademark notices for NVIDIA, Microsoft, Python, GitHub and others.
+- A non-affiliation statement regarding the Open Compute Project Foundation.
+- No-warranty and limitation-of-liability statements.
+
+## Disclaimer
+
+This is an independent, experimental project. It is **not affiliated with,
+endorsed by, or sponsored by** the Open Compute Project Foundation, NVIDIA
+Corporation, Microsoft Corporation, or any other vendor. "Open Compute
+Project" and "OCP" are trademarks of the Open Compute Project Foundation; this
+project does not claim those marks and uses a similar name only to describe its
+purpose.
+
+OpenCompute is **not production-ready**. It currently has no authentication,
+no transport encryption, no access control and no persistence. Run the
+Coordinator and Worker Agent only on localhost or a trusted network. Do not
+expose them to the public internet.
+
+The project does not include AI model weights or datasets. You are responsible
+for the models you load, the data you process, the hardware you use and your
+compliance with the licenses and laws that apply to you. No performance,
+energy-saving or environmental benefit is claimed or guaranteed.
+
+This file and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are provided for
+information only and are **not legal advice**. An open-source license and
+disclaimers reduce legal risk but cannot eliminate it. If you plan to use this
+project commercially, consult a qualified lawyer in your jurisdiction.
