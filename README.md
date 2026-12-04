@@ -3,11 +3,11 @@
 An open-source distributed AI computing platform that connects computers and
 coordinates their computing resources for AI workloads.
 
-> Status: **Phase 2 complete** — worker registration, heartbeats and
-> online/offline detection.
-> Phase 3 (the real worker agent), task routing, inference and authentication
-> are **not implemented yet**. No performance or environmental benefit is
-> claimed.
+> Status: **Phase 3.1 complete** — CPU, RAM and NVIDIA GPU hardware detection.
+> The Coordinator from Phase 2 (registration, heartbeats, online/offline
+> detection) is complete. The real Worker Agent, networking, live resource
+> monitoring, task routing, inference and authentication are **not implemented
+> yet**. No performance or environmental benefit is claimed.
 
 ## Goals
 
@@ -33,6 +33,15 @@ The Coordinator can:
 Workers are held in memory for now. Storage sits behind a `WorkerStore`
 interface so a database can replace it later without changing the API.
 
+The hardware detector can also run on its own on any computer:
+
+- Read the CPU model and physical/logical core counts.
+- Read total, available and used physical RAM plus utilization percentage.
+- Detect one or more NVIDIA GPUs and their VRAM and utilization figures.
+
+Hardware detection is read-only, makes no network requests and never registers
+a worker by itself, so the future Worker Agent can reuse it unchanged.
+
 ## Project structure
 
 ```text
@@ -46,9 +55,21 @@ opencompute/
     monitor.py    # background offline detector
     registry.py   # registration, heartbeat and ageing logic
     store.py      # WorkerStore protocol + in-memory implementation
+  hardware/
+    __init__.py   # public hardware detection API
+    __main__.py   # python -m opencompute.hardware (JSON output)
+    cpu.py        # CPU model and core detection
+    detector.py   # fault-isolated top-level detection
+    memory.py     # physical RAM detection
+    models.py     # CpuInfo, MemoryInfo, GpuInfo, HardwareInfo
+    units.py      # byte/MB conversion
+    gpu/
+      __init__.py # GPU backend registry
+      nvidia.py   # NVML (optional) + nvidia-smi fallback
 tests/            # pytest unit, API and concurrency tests
 docs/
   API.md                      # endpoint reference and PowerShell examples
+  HARDWARE_DETECTION.md       # hardware detection methods and output
   TECHNOLOGY_EVALUATION.md    # evaluation of PAIR, Ollama, llama.cpp, etc.
 ```
 
@@ -106,6 +127,18 @@ uvicorn opencompute.coordinator.main:app --reload
 With the defaults, a worker is marked offline between 15 and 20 seconds after
 its last heartbeat (timeout plus up to one sweep interval).
 
+### Run hardware detection
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+python -m opencompute.hardware
+```
+
+This prints a JSON snapshot of the local CPU, RAM and NVIDIA GPUs. It needs no
+Coordinator, no network connection and no administrator rights. Values that
+cannot be read are reported as `null` rather than guessed.
+
 ### Run tests and lint
 
 ```powershell
@@ -118,6 +151,10 @@ ruff check .
 
 See [docs/API.md](docs/API.md) for endpoints, status codes, configuration and
 copy-paste PowerShell examples.
+
+See [docs/HARDWARE_DETECTION.md](docs/HARDWARE_DETECTION.md) for how CPU, RAM
+and GPU values are detected, which fields are optional, and how to interpret
+the output.
 
 ## Technology evaluation
 
@@ -132,7 +169,10 @@ ourselves.
 2. Coordinator — done
    - Part 1: registration and inspection — done
    - Part 2: heartbeats and offline detection — done
-3. Worker agent: hardware detection, heartbeats, resource limits — not started
+3. Worker agent
+   - Part 1: hardware detection — done
+   - Part 2: register with the Coordinator and send heartbeats — not started
+   - Part 3: live resource monitoring and limits — not started
 4. Simulation: multiple virtual workers on PC1
 5. Intelligent routing
 6. Multi-computer networking
@@ -146,7 +186,11 @@ ourselves.
 - There is no authentication or transport encryption yet.
 - Detection is sweep-based: up to one interval of delay after the timeout.
 - Nothing enforces that `simulated` is truthful; any client can set it.
-- No hardware metrics are collected yet; Phase 3 adds them.
+- Hardware detection is a one-shot snapshot: CPU/RAM/GPU utilization is read at
+  the moment of the call, with no background monitoring yet (Phase 3.3).
+- Only NVIDIA GPUs are detected. AMD and Intel GPUs are not supported yet.
+- NVML (`pynvml`) is optional and not installed by default; without it the
+  detector falls back to `nvidia-smi`.
 
 ## License
 

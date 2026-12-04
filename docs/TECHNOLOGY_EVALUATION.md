@@ -43,8 +43,9 @@ GitHub data at the snapshot:
 Foundation stack already in use: FastAPI (MIT), Pydantic and
 pydantic-settings (MIT), Uvicorn (BSD-3-Clause), psutil (BSD-3-Clause), httpx
 (BSD-3-Clause), pytest (MIT).
-`psutil` is installed but not used yet; it is planned for Phase 3 hardware and
-resource reporting.
+`psutil` now provides CPU and physical-RAM detection for the hardware module.
+NVIDIA GPU values come from optional NVML (`pynvml`) when available, or the
+`nvidia-smi` command-line tool as a fallback; neither is a Python dependency.
 
 ---
 
@@ -428,14 +429,38 @@ decision trail is visible.
   Detection latency is timeout plus up to one sweep interval, documented in the
   API reference rather than hidden.
 
-### Phase 3 — worker agent (planned)
+### Phase 3, part 1 — hardware detection (completed)
 
-- **psutil:** use for CPU/RAM/process metrics instead of writing platform code.
-- **NVIDIA NVML / `nvidia-smi`:** read GPU name, VRAM and utilization rather
-  than reimplementing driver access.
-- **Ollama `/api/tags` and `/api/ps`:** model inventory and loaded-model memory.
-- **llama.cpp `/props` and `/metrics`:** server and model state.
-- **Decision:** worker agent collects facts; it does not run inference yet.
+- **psutil (already installed, BSD-3-Clause):** chosen for CPU counts and
+  physical RAM. It replaces platform-specific code and is already pinned, so no
+  dependency was added.
+- **NVIDIA NVML (`pynvml`):** used only if it is already importable. It was
+  **not** added as a dependency; installing a binding for one optional vendor
+  would burden every deployment. Its API is isolated in
+  `opencompute/hardware/gpu/nvidia.py` so it can be enabled later without
+  touching the detector or models.
+- **`nvidia-smi`:** chosen as the fallback because it ships with the NVIDIA
+  driver, needs no Python package and exposes the same VRAM/utilization fields.
+  It is called once per detection with a fixed argument list (no shell) and a
+  5-second timeout.
+- **Pydantic:** reused for `CpuInfo`, `MemoryInfo`, `GpuInfo` and
+  `HardwareInfo`. The models are separate from Coordinator registration models
+  so detected facts and worker claims cannot be confused, and no API schema had
+  to change.
+- **CPU name:** Windows uses the registry `ProcessorNameString` value; Linux
+  uses `/proc/cpuinfo`. Platform code is confined to small helpers so a Linux
+  implementation is already present rather than a rewrite.
+- **AMD / Intel GPUs:** deferred. The `GpuInfo.vendor` field and `gpu/` package
+  make room for new backends without changing the public model.
+- **Alternatives rejected:** CUDA Python and ML frameworks are far too large for
+  reading a name and two counters; WMI adds a dependency and is slower than
+  `psutil`; parsing `nvidia-smi` text without a fixed query is brittle.
+- **Decision:** a small, read-only, network-free module that returns `null` for
+  unavailable values. No new dependency; no Coordinator changes.
+- **Future:** Ollama `/api/tags` and `/api/ps`, and llama.cpp `/props` and
+  `/metrics`, remain Phase 7 integration points. The Worker Agent (Phase 3.2)
+  will reuse this module to populate registration data; live monitoring and
+  resource limits remain Phase 3.3.
 
 ### Phase 4 — simulation (planned)
 
