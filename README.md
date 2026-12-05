@@ -87,6 +87,7 @@ exists.
 ## Project structure
 
 ```text
+SECURITY.md       # vulnerability disclosure policy
 opencompute/
   coordinator/
     api.py        # HTTP routes
@@ -121,6 +122,7 @@ tests/            # pytest unit, API and concurrency tests
 docs/
   API.md                      # endpoint reference and PowerShell examples
   HARDWARE_DETECTION.md       # hardware detection methods and output
+  THREAT_MODEL.md             # assets, trust boundaries and attack scenarios
   WORKER_AGENT.md             # agent setup, configuration and behavior
   TECHNOLOGY_EVALUATION.md    # evaluation of PAIR, Ollama, llama.cpp, etc.
 ```
@@ -259,6 +261,13 @@ python -m pytest -q
 ruff check .
 ```
 
+To run the dependency vulnerability check locally:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pip_audit
+```
+
 ## API documentation
 
 See [docs/API.md](docs/API.md) for endpoints, status codes, configuration and
@@ -270,6 +279,18 @@ the output.
 
 See [docs/WORKER_AGENT.md](docs/WORKER_AGENT.md) for agent setup, all command
 line options, failure behavior and limitations.
+
+## Security
+
+OpenCompute is early alpha and **not safe for real use yet**. See:
+
+- [SECURITY.md](SECURITY.md) for the security policy, supported versions and
+  how to report a vulnerability privately.
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for assets, trust boundaries,
+  current attack scenarios and planned mitigations.
+
+Dependency vulnerabilities are checked in CI with `pip-audit`. This does not
+make the project secure; it is one part of the security baseline.
 
 ## Technology evaluation
 
