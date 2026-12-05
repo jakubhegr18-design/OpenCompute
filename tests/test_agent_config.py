@@ -29,7 +29,7 @@ def test_defaults_are_local_and_real() -> None:
 
 
 def test_environment_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENCOMPUTE_AGENT_COORDINATOR_URL", "http://192.0.2.10:9000/")
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_COORDINATOR_URL", "https://coordinator:9000/")
     monkeypatch.setenv("OPENCOMPUTE_AGENT_WORKER_ID", "lab-pc")
     monkeypatch.setenv("OPENCOMPUTE_AGENT_DISPLAY_NAME", "Lab PC")
     monkeypatch.setenv("OPENCOMPUTE_AGENT_SIMULATED", "true")
@@ -38,7 +38,7 @@ def test_environment_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
     settings = AgentSettings(_env_file=None)
 
-    assert settings.coordinator_url == "http://192.0.2.10:9000"
+    assert settings.coordinator_url == "https://coordinator:9000"
     assert settings.worker_id == "lab-pc"
     assert settings.display_name == "Lab PC"
     assert settings.simulated is True
@@ -106,6 +106,31 @@ def test_cli_monitoring_overrides_are_applied() -> None:
 def test_invalid_url_is_rejected() -> None:
     with pytest.raises(ValidationError):
         AgentSettings(_env_file=None, coordinator_url="192.0.2.10:9000")
+    with pytest.raises(ValidationError):
+        AgentSettings(_env_file=None, coordinator_url="http://192.0.2.10:9000")
+    with pytest.raises(ValidationError):
+        AgentSettings(_env_file=None, coordinator_url="http://localhost:9000")
+
+
+def test_plain_http_is_allowed_for_literal_loopback_only() -> None:
+    assert (
+        AgentSettings(
+            _env_file=None, coordinator_url="http://[::1]:8000"
+        ).coordinator_url
+        == "http://[::1]:8000"
+    )
+
+
+def test_plain_http_rejects_other_loopback_addresses() -> None:
+    with pytest.raises(ValidationError):
+        AgentSettings(_env_file=None, coordinator_url="http://127.0.0.2:8000")
+
+
+def test_https_can_use_a_private_ca_bundle(tmp_path) -> None:
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("test CA", encoding="ascii")
+    settings = AgentSettings(_env_file=None, ca_bundle=bundle)
+    assert settings.ca_bundle == bundle
 
 
 def test_invalid_worker_id_is_rejected() -> None:

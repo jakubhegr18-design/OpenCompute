@@ -1,14 +1,14 @@
 # Worker Agent (Phase 3.3)
 
 The Worker Agent turns one computer into an OpenCompute worker. It detects the
-local hardware, registers with the Coordinator, keeps the registration alive
+local hardware, enrolls with the Coordinator, keeps the registration alive
 with heartbeats and reports live CPU, RAM and GPU utilization.
 
 It is deliberately limited in this phase:
 
 - It **does** detect hardware, register, heartbeat and sample live resources.
 - It **does not** execute tasks or run inference. Resource limits are advisory
-  until task routing exists.
+  and routing does not assign tasks or reserve worker capacity.
 
 The agent lives in `opencompute/agent/` and is separate from the Coordinator,
 which lives in `opencompute/coordinator/`.
@@ -21,16 +21,20 @@ which lives in `opencompute/coordinator/`.
 3. The Coordinator heartbeat timeout is longer than the agent's heartbeat
    interval. With the defaults, the Coordinator timeout is 15 seconds and the
    agent sends a heartbeat every 5 seconds.
+4. An administrator has created a one-time enrollment token for the worker ID.
+   See [Coordinator setup in the API guide](API.md#first-time-coordinator-setup).
 
 No administrator rights are needed.
 
 ## Run the agent
 
-Start the Coordinator in one PowerShell window:
+Bootstrap the admin credential once, with the Coordinator stopped, then start
+the Coordinator in one PowerShell window:
 
 ```powershell
 cd C:\Users\petrh\Documents\OpenCompute
 .\.venv\Scripts\Activate.ps1
+python -m opencompute.coordinator.security_cli bootstrap-admin
 uvicorn opencompute.coordinator.main:app --reload
 ```
 
@@ -42,7 +46,10 @@ cd C:\Users\petrh\Documents\OpenCompute
 python -m opencompute.agent --worker-id pc1 --display-name "PC1" --heartbeat-interval 5
 ```
 
-The agent logs registration, heartbeat failures and recovery attempts, then
+On the first run, the Agent prompts for the one-time enrollment token, stores
+the returned worker credential in a protected per-user file, then starts
+heartbeats. Later runs use the saved credential. The agent logs enrollment,
+heartbeat failures and recovery attempts, then
 keeps running until you press **Ctrl+C**. Accepted heartbeats are logged only at
 `DEBUG` level to keep the output readable.
 
@@ -54,6 +61,41 @@ python -m opencompute.agent --worker-id pc1-once --once
 
 The worker will go offline after the Coordinator timeout because no heartbeats
 follow, which is expected for `--once`.
+
+## Run a local simulation (Phase 4)
+
+Start the Coordinator first, then run this in another terminal:
+
+```powershell
+python -m opencompute.simulation --workers 3
+```
+
+The launcher starts multiple Worker Agents concurrently, assigns each a unique
+ID (`pc1-sim-01`, `pc1-sim-02`, and so on), and always marks them as simulated.
+They use the same registration and heartbeat API as regular agents. Press
+**Ctrl+C** to stop every worker started by this launcher. A failed worker stops
+its peers and makes the launcher exit with an error.
+
+Options:
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `--workers COUNT` | `3` | Number of workers, from 1 to 32 |
+| `--worker-id-prefix PREFIX` | `pc1-sim` | Prefix used to build unique worker IDs |
+| `--display-name-prefix PREFIX` | `PC1 simulated worker` | Display name prefix |
+| `--coordinator-url URL` | Agent environment setting or localhost | Coordinator base URL |
+| `--heartbeat-interval SECONDS` | `5` | Time between heartbeats |
+| `--monitor` | off | Sample host usage for each simulated worker |
+
+The launcher validates all worker IDs and settings before starting any worker.
+Create one admin-issued, single-use enrollment token for each simulated worker
+ID before the first run; the launcher prompts for them in the main terminal.
+Later runs reuse the private per-user credential files. Do not share one token
+between simulated workers.
+Monitoring stays off by default to avoid sampling the same physical resources
+many times. Simulated workers do not receive virtual hardware or isolated
+compute capacity: each one reports the host's detected hardware. The `simulated`
+flag is descriptive and is not an authorization or trust boundary.
 
 ### Command-line options
 
@@ -86,6 +128,11 @@ Every setting can be supplied with an environment variable prefixed with
 | `OPENCOMPUTE_AGENT_TAGS` | `[]` | JSON array, e.g. `'["gpu","local"]'` |
 | `OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS` | `5` | Heartbeat interval |
 | `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
+| `OPENCOMPUTE_AGENT_MAX_RETRY_ATTEMPTS` | `5` | Consecutive transient heartbeat failures before stopping |
+| `OPENCOMPUTE_AGENT_MAX_RETRY_DELAY_SECONDS` | `60` | Maximum jittered retry delay |
+| `OPENCOMPUTE_AGENT_OFFLINE_MODE` | `true` | Continue sampling and reconnecting during transient Coordinator outages |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_MAX_SAMPLES` | `256` | Maximum locally buffered metric samples |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_PATH` | Protected per-user state directory | Optional local metric buffer path |
 | `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
 | `OPENCOMPUTE_AGENT_MONITOR_ENABLED` | `true` | Sample live CPU/RAM/GPU usage |
 | `OPENCOMPUTE_AGENT_MAX_CPU_PERCENT` | `90` | CPU limit for `accepting_tasks` |
@@ -189,7 +236,8 @@ The agent also declares these self-imposed limits at registration:
 The Coordinator compares each new sample with the limits and sets
 `accepting_tasks` to `false` when a measured value exceeds its limit. A missing
 measurement is ignored, so a CPU-only machine is not excluded by GPU limits. The
-flag is advisory: no task scheduler consumes it yet.
+flag is advisory: the recommendation endpoint may filter on it, but no task
+dispatcher consumes it or enforces a capacity reservation.
 
 The constructor primes `psutil.cpu_percent(interval=None)` so the first
 heartbeat covers the time between startup and registration instead of reporting
@@ -204,24 +252,21 @@ sampling entirely.
 
 | Event | Agent behavior |
 |---|---|
-| Coordinator unreachable during registration | Logs a warning and retries every `retry_interval_seconds` |
-| Coordinator returns 5xx during registration | Retries |
-| Coordinator returns 409 Conflict | Logs a clear error and exits with status 1. No heartbeat is sent |
-| Coordinator returns another 4xx during registration | Logs the rejection and exits with status 1 |
-| Heartbeat returns 404 | The Coordinator lost its in-memory state; the agent re-registers immediately |
-| Heartbeat returns another 4xx | Logs the rejection and exits with status 1 |
-| Heartbeat fails with a network error or 5xx | Logs a warning and retries on the next interval |
+| Coordinator unreachable during enrollment | Stops; obtain a new one-time token if the outcome is uncertain |
+| Coordinator returns an enrollment error | Stops; ask an administrator to inspect or issue a new token |
+| Heartbeat returns 401 or 404 | Stops and requests deliberate administrator recovery; it does not re-enroll automatically |
+| Heartbeat returns 429 | Respects `Retry-After`, or uses bounded exponential backoff with jitter |
+| Heartbeat returns another 4xx | Logs the rejection and stops |
+| Heartbeat fails with a network error or 5xx | Retries with bounded exponential backoff and jitter, then stops after the configured attempt limit |
 | A CPU, RAM or GPU measurement fails | Stores `null` for that value; other measurements and the heartbeat continue |
 | The sampler raises unexpectedly | Sends the heartbeat without metrics and logs a warning |
 | Ctrl+C (`SIGINT`) | Stops cleanly between heartbeats |
 | `SIGTERM` on POSIX | Stops cleanly between heartbeats |
 
-A 409 is never treated as success. Heartbeating an ID that belongs to another
-worker would make that machine appear alive under an identity this agent does
-not own, so the agent stops instead. The Coordinator store is in memory, so a
-Coordinator restart clears registrations and the next registration normally
-succeeds. If a 409 still occurs, stop the other agent using that ID or choose a
-different `--worker-id`.
+A 409 is never treated as success. An active worker credential cannot be
+replaced by enrollment. An administrator must revoke it before deliberate
+re-enrollment. Coordinator restarts preserve worker records and credentials;
+workers start offline and their next authenticated heartbeat brings them online.
 
 The Coordinator does not currently support updating hardware for an existing
 worker ID; use a new ID or restart the Coordinator if the hardware description
@@ -261,18 +306,23 @@ should become `offline`. Restart the agent and it should return to `online`.
 
 ## Limitations
 
-- **Resource limits are advisory.** The Coordinator reports `accepting_tasks`
-  but nothing schedules or throttles work yet.
+- **Resource limits and routing are advisory.** The Coordinator can recommend
+  a worker, but it does not assign tasks, reserve capacity or throttle work.
 - **One GPU in the registration and metrics contract.** Only the first detected
   GPU is described and sampled.
 - **No hardware updates for an existing worker ID.** The Coordinator has no
   update endpoint yet; limits and hardware are fixed at registration.
 - **Sampling is best-effort.** A failed measurement becomes `null`, and the
   previous sample stays visible until a newer heartbeat arrives.
-- **In-memory Coordinator.** Restarting the Coordinator forgets workers; the
-  agent recovers by re-registering after a heartbeat 404.
-- **No authentication or TLS.** Keep both processes on localhost or a trusted
-  network until Phase 6.
+- **The Agent has no automatic credential recovery.** An administrator must
+  revoke and deliberately re-enroll a worker after credential loss or `401`.
+- **Temporary Coordinator outages are tolerated.** The Agent continues local
+  sampling, stores a bounded metrics buffer, and retries with backoff. Workers
+  cannot be centrally listed or routed while the Coordinator is unavailable.
+- **No task execution or inference.** Worker limits and routing remain advisory.
+- **Loopback is the supported development setup.** Non-loopback Agent URLs
+  require verified HTTPS; the prototype is not ready for untrusted or public
+  networks.
 - **No daemon/service integration.** The agent is a foreground process.
 - **Heartbeat timing is not adaptive.** The interval is fixed; it must be
   shorter than the Coordinator timeout or the worker will flap.

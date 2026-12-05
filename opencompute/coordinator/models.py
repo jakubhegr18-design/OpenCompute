@@ -232,3 +232,93 @@ class WorkerHeartbeat(BaseModel):
         default=None,
         description="Live sample to store with this heartbeat.",
     )
+
+
+class RoutingRequirements(BaseModel):
+    """Advisory hardware requirements used to find eligible workers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    min_cpu_cores: int = Field(default=0, ge=0, le=4096)
+    min_ram_mb: int = Field(default=0, ge=0, le=16_000_000)
+    min_vram_mb: int = Field(default=0, ge=0, le=10_000_000)
+    required_tags: list[Tag] = Field(default_factory=list, max_length=20)
+
+
+class WorkerRouteCandidate(BaseModel):
+    """One eligible worker and its best measured headroom estimate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    worker_id: str
+    headroom_percent: Percent | None = Field(
+        description="Remaining headroom based on the busiest fresh measurement.",
+    )
+    unknown_metrics: list[str] = Field(
+        default_factory=list,
+        description="Measurements unavailable or too old to use for ranking.",
+    )
+
+
+class WorkerRouteExclusion(BaseModel):
+    """A worker excluded from an advisory recommendation and why."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    worker_id: str
+    reason: str
+
+
+class RoutingResponse(BaseModel):
+    """Read-only worker recommendation; it does not reserve or assign work."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recommended_worker_id: str | None
+    candidates: list[WorkerRouteCandidate]
+    excluded: list[WorkerRouteExclusion]
+    advisory: bool = True
+
+
+class WorkerEnrollmentResponse(Worker):
+    """One-time response carrying a newly created worker credential."""
+
+    worker_credential: str = Field(repr=False)
+
+
+class AdminEnrollmentRequest(BaseModel):
+    """Create a short-lived enrollment token for one known worker identity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    worker_id: str = Field(pattern=WORKER_ID_PATTERN)
+
+
+class AdminEnrollmentResponse(BaseModel):
+    """Plain enrollment token shown once to the authenticated administrator."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enrollment_token: str = Field(repr=False)
+    expires_at: datetime
+
+
+class AdminCredentialResponse(BaseModel):
+    """One-time admin credential bootstrap or rotation response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    admin_credential: str = Field(repr=False)
+
+
+class AuditEvent(BaseModel):
+    """Redacted security event returned to an administrator."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    occurred_at: datetime
+    event_type: str
+    worker_id: str | None = None
+    remote_address: str | None = None
+    request_id: str | None = None
+    reason_code: str | None = None

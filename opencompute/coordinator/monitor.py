@@ -89,7 +89,9 @@ class OfflineMonitor:
         try:
             while True:
                 try:
-                    self.sweep_once()
+                    # The SQLite adapter is synchronous; keep database lock
+                    # waits off the asyncio event loop.
+                    await asyncio.to_thread(self.sweep_once)
                 except Exception:
                     # A failed sweep must not kill the monitor permanently.
                     LOGGER.exception("Offline sweep failed; will retry")

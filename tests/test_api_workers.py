@@ -45,9 +45,7 @@ def test_register_duplicate_returns_conflict(
     response = client.post(WORKERS_URL, json=registration_payload)
 
     assert response.status_code == 409
-    assert response.json() == {
-        "detail": "Worker 'pc1-sim-01' is already registered"
-    }
+    assert response.json() == {"detail": "Worker already enrolled"}
 
 
 def test_list_workers_preserves_registration_order(
@@ -96,9 +94,7 @@ def test_get_unknown_worker_returns_not_found(client: TestClient) -> None:
     response = client.get(f"{WORKERS_URL}/does-not-exist")
 
     assert response.status_code == 404
-    assert response.json() == {
-        "detail": "Worker 'does-not-exist' not found"
-    }
+    assert response.json() == {"detail": "Worker 'does-not-exist' not found"}
 
 
 @pytest.mark.parametrize(

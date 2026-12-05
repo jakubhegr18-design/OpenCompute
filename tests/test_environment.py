@@ -15,7 +15,7 @@ def test_fastapi_stack_works() -> None:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     response = client.get("/health")
 
     assert response.status_code == 200

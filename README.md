@@ -3,29 +3,32 @@
 An open-source distributed AI computing platform that connects computers and
 coordinates their computing resources for AI workloads.
 
-> **⚠️ WARNING: OpenCompute is not safe for real use right now.** It is an early
-> experimental prototype with no authentication, no encryption and no task
-> isolation. Run it only on localhost or a trusted network you control, and never
-> expose it to the public internet. See the warning and disclaimer below.
+> **Warning: OpenCompute is not ready for untrusted or public networks.** The
+> current prototype has authenticated enrollment and heartbeats plus request
+> guards, but does not yet have a reviewed deployment setup, complete
+> operational hardening, or task isolation. Keep it on loopback while developing.
 
-> Status: **Phase 3.3 complete** — the Worker Agent detects hardware, registers,
+> Status: **Phase 6 security foundation in progress** — the Worker Agent detects hardware, enrolls,
 > sends heartbeats and now includes live CPU, RAM and GPU utilization samples.
 > Workers declare resource limits and the Coordinator reports whether each worker
 > is currently accepting tasks.
-> The Coordinator from Phase 2, hardware detection from Phase 3.1 and the agent
-> from Phase 3.2 are complete. Multi-computer networking, task routing,
-> inference and authentication are **not implemented yet**. No performance or
+> The Coordinator, SQLite persistence, hardware detection, Worker Agent and
+> advisory worker recommendations are implemented. Authenticated enrollment,
+> revocation, TLS verification settings, request guards and rate limits are
+> implemented in the current development branch; Phase 6 remains in progress.
+> Task assignment, multi-computer deployment guidance and inference are
+> **not implemented yet**. No performance or
 > environmental benefit is claimed.
 
-## ⚠️ Not safe for real use yet
+## ⚠️ Not ready for untrusted networks
 
-OpenCompute is an early experimental prototype and is **not safe for real use
-right now**. Use it only for development, testing and learning on a machine you
-control.
+OpenCompute is an early experimental prototype and is **not ready for untrusted
+or public networks**. Use it for development, testing and learning on machines
+you control.
 
-- **No authentication or access control.** Anyone who can reach the Coordinator
-  can register workers, send heartbeats and read worker data.
-- **No encryption.** Traffic is plain HTTP unless you configure HTTPS yourself.
+- **Localhost remains the supported development setup.** The Agent requires
+  verified HTTPS for non-loopback URLs, and the Coordinator rejects non-loopback
+  plaintext requests. A reviewed deployment guide and further hardening remain.
 - **No task execution, isolation or sandboxing**, and resource limits are
   advisory only.
 - **Localhost or trusted network only.** Do not expose the Coordinator or Worker
@@ -45,7 +48,7 @@ See [Limitations](#limitations) and [Disclaimer](#disclaimer) for details.
 
 ## Current milestone
 
-The Coordinator can:
+The Coordinator and local simulation can:
 
 - Register a worker (real or simulated) with validated hardware data.
 - Reject duplicate worker IDs with `409 Conflict`.
@@ -57,9 +60,14 @@ The Coordinator can:
 - Store the latest resource sample from each heartbeat and flag workers that
   exceed their declared CPU, RAM, GPU or VRAM limits with
   `accepting_tasks: false`.
+- Recommend an eligible worker from bounded CPU, RAM, VRAM and tag requirements,
+  ranking online workers by fresh reported load.
 
-Workers are held in memory for now. Storage sits behind a `WorkerStore`
-interface so a database can replace it later without changing the API.
+Worker registrations and credential hashes are stored in SQLite and survive Coordinator restarts.
+The local simulator can run several marked simulated Worker Agents at once.
+The storage adapter implements the existing `WorkerStore` interface, so the
+The Coordinator database is local to the Coordinator. Enrollment and heartbeat
+requests require role-specific bearer credentials.
 
 The hardware detector can also run on its own on any computer:
 
@@ -77,12 +85,14 @@ The Worker Agent builds on that detection. On one computer it can:
 - Sample live CPU, RAM and first-GPU utilization on every heartbeat.
 - Declare resource limits and let the Coordinator compute `accepting_tasks`.
 - Send heartbeats on a configurable interval.
+- Continue local hardware sampling during temporary Coordinator outages and
+  reconnect automatically when the Coordinator returns.
 - Retry when the Coordinator is temporarily unavailable.
 - Re-register automatically if the Coordinator restarts and forgets the worker.
 
 The agent is a foreground process in this phase. It does not execute tasks or
-run inference yet, and the resource limits are advisory until task routing
-exists.
+run inference yet. Routing recommendations and resource limits are advisory;
+the Coordinator does not assign tasks or reserve worker capacity.
 
 ## Project structure
 
@@ -98,6 +108,10 @@ opencompute/
     monitor.py    # background offline detector
     registry.py   # registration, heartbeat and ageing logic
     store.py      # WorkerStore protocol + in-memory implementation
+    sqlite_store.py      # persistent SQLite implementation
+    migrations.py        # versioned SQLite schema migrations
+    process_lock.py      # one Coordinator process per database
+    database_security.py # database directory and file permissions
   agent/
     __init__.py   # public agent API
     __main__.py   # python -m opencompute.agent
@@ -155,21 +169,45 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 ```powershell
 cd C:\Users\petrh\Documents\OpenCompute
 .\.venv\Scripts\Activate.ps1
+python -m opencompute.coordinator.security_cli bootstrap-admin
 uvicorn opencompute.coordinator.main:app --reload
 ```
 
-- Interactive API docs: <http://127.0.0.1:8000/docs>
 - Health check: <http://127.0.0.1:8000/health>
+- API docs are disabled by default; enable them only for local development with
+  `OPENCOMPUTE_DEVELOPMENT_DOCS=true`.
 
-Keep it bound to `127.0.0.1` until authentication and TLS exist.
+Create an enrollment token with the admin credential, then run the Worker Agent;
+it prompts for the token on first use. See [Coordinator setup](docs/API.md#first-time-coordinator-setup).
+Loopback is the supported development setup. Do not expose this prototype to
+untrusted or public networks.
 
-### Heartbeat configuration
+### Coordinator configuration
 
 | Environment variable | Default | Meaning |
 |---|---:|---|
 | `OPENCOMPUTE_HEARTBEAT_TIMEOUT_SECONDS` | `15` | Seconds without a heartbeat before a worker becomes offline |
 | `OPENCOMPUTE_MONITOR_INTERVAL_SECONDS` | `5` | Seconds between offline sweeps |
 | `OPENCOMPUTE_MONITOR_ENABLED` | `true` | Set to `false` to disable the monitor |
+| `OPENCOMPUTE_DATABASE_PATH` | Per-user application data directory | SQLite database file |
+| `OPENCOMPUTE_DATABASE_BUSY_TIMEOUT_SECONDS` | `5` | Maximum SQLite lock wait |
+| `OPENCOMPUTE_ALLOWED_HOSTS` | `127.0.0.1`, `::1` | JSON array of exact Host names or IPs |
+| `OPENCOMPUTE_DEVELOPMENT_DOCS` | `false` | Enable local development API docs |
+| `OPENCOMPUTE_MAX_REQUEST_BODY_BYTES` | `1048576` | Request body size cap |
+
+On Windows the default database is under `%LOCALAPPDATA%\OpenCompute\Coordinator`;
+on Linux and macOS it is under `$XDG_STATE_HOME/opencompute/coordinator` (or
+`~/.local/state/opencompute/coordinator` when `XDG_STATE_HOME` is unset). The
+Coordinator acquires an OS lock for that database and refuses to start if
+another instance already owns it. On Windows it applies and verifies a
+restricted ACL; if that cannot be established it fails startup. A configured
+database path must be in a dedicated directory. The database and its
+`-wal`/`-shm` sidecars contain worker hardware and usage metadata.
+
+Workers that were online before a Coordinator restart start offline. Their
+next heartbeat brings them online again. For a consistent live backup, use
+SQLite's backup API; do not copy only the `.sqlite3` file while the Coordinator
+is running.
 
 Example for a quick offline-detection demo:
 
@@ -212,6 +250,25 @@ and first-GPU sample. To register once and exit:
 python -m opencompute.agent --worker-id pc1-once --once
 ```
 
+### Run multiple simulated workers
+
+With the Coordinator running on the same PC, open another terminal and run:
+
+```powershell
+python -m opencompute.simulation --workers 3
+```
+
+This starts `pc1-sim-01`, `pc1-sim-02` and `pc1-sim-03` using the regular
+Worker Agent HTTP contract. They appear in the Coordinator as simulated
+workers. Press **Ctrl+C** to stop the simulator and all agents it started.
+Monitoring is off by default because these agents share one physical machine;
+enable it with `--monitor` if you want to observe repeated host samples.
+
+The simulation does not create virtual hardware or additional compute
+capacity. Each worker reports the same host's detected hardware. The launcher
+allows up to 32 workers. See [docs/WORKER_AGENT.md](docs/WORKER_AGENT.md) for
+options and limitations.
+
 Agent settings can also come from environment variables:
 
 | Environment variable | Default | Meaning |
@@ -229,6 +286,9 @@ Agent settings can also come from environment variables:
 | `OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT` | `90` | RAM utilization limit |
 | `OPENCOMPUTE_AGENT_MAX_GPU_PERCENT` | `90` | GPU utilization limit |
 | `OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT` | `90` | VRAM utilization limit |
+| `OPENCOMPUTE_AGENT_OFFLINE_MODE` | `true` | Continue through temporary Coordinator outages |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_MAX_SAMPLES` | `256` | Maximum local metric samples retained |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_PATH` | Protected per-user state directory | Optional local metric buffer path |
 
 Example with custom limits and monitoring disabled:
 
@@ -245,7 +305,8 @@ The heartbeat interval must be shorter than the Coordinator heartbeat timeout
 
 Limits are self-imposed and advisory. A missing measurement (for example GPU
 data on a machine without an NVIDIA GPU) is ignored, not treated as a violation.
-The Coordinator does not schedule or throttle tasks yet.
+The Coordinator can return an advisory worker recommendation. It does not
+assign tasks, reserve capacity or throttle work.
 
 If you do not set a worker ID, the agent generates a stable machine-specific
 one such as `worker-4f2c9a1b7e30`. It is a truncated hash of a local machine
@@ -290,16 +351,12 @@ OpenCompute is early alpha and **not safe for real use yet**. See:
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for assets, trust boundaries,
   current attack scenarios and planned mitigations.
 - [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) for the
-  **proposed** authentication, enrollment, persistence, TLS and local-ownership
-  design. This is documentation only; those controls are **not implemented** in
-  the current code. The proposed v1 design uses distinct worker, admin and
-  enrollment token types, admin-only worker reads, atomic single-use enrollment,
-  SHA-256 credential hashes, no automatic worker credential expiry, and verified
-  HTTPS outside literal loopback addresses. A worker with an active credential
-  cannot be enrolled again; re-enrollment replaces a revoked or absent credential
-  on the existing worker record. The reverse-proxy backend hop must also use TLS
-  or OS-protected local IPC. Adopting the design is a deliberate breaking change
-  with no anonymous fallback.
+  the implemented authentication and request controls, and the remaining
+  security requirements. The prototype uses distinct worker, admin and
+  enrollment tokens, admin-only worker reads, single-use enrollment, revocation,
+  verified HTTPS for remote Agent URLs, and protected credential storage. No
+  anonymous registration or heartbeat fallback exists. Remote deployment is
+  still unsupported pending deployment guidance and further validation.
 
 Dependency vulnerabilities are checked in CI with `pip-audit`. This does not
 make the project secure; it is one part of the security baseline.
@@ -321,20 +378,30 @@ ourselves.
    - Part 1: hardware detection — done
    - Part 2: register with the Coordinator and send heartbeats — done
    - Part 3: live resource monitoring and limits — done
-4. Simulation: multiple virtual workers on PC1
-5. Intelligent routing
-6. Multi-computer networking
+4. Simulation: multiple simulated workers on PC1 — done
+5. Intelligent routing — done
+6. Multi-computer networking — security foundation in progress; network deployment is not ready
 7. AI inference (Ollama, llama.cpp, LocalAI; research exo and Petals)
 8. Eco Mode: energy estimates and efficiency-aware routing
 9. Dashboard
 
+The local dashboard is available at `http://127.0.0.1:8000/dashboard` when the
+Coordinator is running. It requires the admin credential for worker data and
+keeps that credential in the browser page memory. A Windows launcher and build
+instructions are in [docs/NETWORK_DEPLOYMENT.md](docs/NETWORK_DEPLOYMENT.md) and
+`scripts/build_windows.ps1`.
+
 ## Limitations
 
-- The registry is in-memory; restarting the Coordinator loses all workers.
-- There is no authentication, enrollment process, per-worker credential,
-  distinct worker/admin/enrollment token types, admin-only read policy,
-  persistent credential storage, Agent credential file, transport encryption,
-  rate limiting, structured audit log, or backup/restore security procedure yet.
+- The registry is stored in SQLite; worker records and metrics survive restart.
+- SQLite supports one Coordinator process per database. The application lock
+  prevents a second instance from opening it concurrently.
+- Authentication, single-use enrollment, per-worker credentials, admin-only
+  reads, credential revocation, protected Agent credential files, TLS
+  verification settings, request caps and rate limits are implemented.
+- Certificate provisioning, a tested network deployment guide, inbound server
+  header/slow-connection controls, backup/restore security procedure and an
+  independent security review remain incomplete.
 - Detection is sweep-based: up to one interval of delay after the timeout.
 - Nothing enforces that `simulated` is truthful; any client can set it.
 - Hardware detection is a one-shot snapshot. The Worker Agent separately samples
@@ -346,6 +413,10 @@ ourselves.
   describes one GPU.
 - A failed sample is skipped for that heartbeat rather than stopping the agent;
   the previous sample remains visible until a newer one arrives.
+- During a temporary Coordinator outage, the Agent keeps running and stores a
+  bounded local metrics buffer under the protected per-user Agent directory.
+  The Coordinator remains unavailable during the outage; the buffer is for
+  recovery and reconnect, not a second Coordinator.
 - Only NVIDIA GPUs are detected. AMD and Intel GPUs are not supported yet.
 - NVML (`pynvml`) is optional and not installed by default; without it the
   detector falls back to `nvidia-smi`.
@@ -397,10 +468,11 @@ Project" and "OCP" are trademarks of the Open Compute Project Foundation; this
 project does not claim those marks and uses a similar name only to describe its
 purpose.
 
-OpenCompute is **not production-ready**. It currently has no authentication,
-no transport encryption, no access control and no persistence. Run the
-Coordinator and Worker Agent only on localhost or a trusted network. Do not
-expose them to the public internet.
+OpenCompute is **not production-ready**. It has authentication and application
+request guards, but certificate provisioning, server-level request limits,
+backup/restore handling, and deployment validation remain incomplete. Keep the
+Coordinator and Worker Agent on loopback. Do not expose them to an untrusted or
+public network.
 
 The project does not include AI model weights or datasets. You are responsible
 for the models you load, the data you process, the hardware you use and your
