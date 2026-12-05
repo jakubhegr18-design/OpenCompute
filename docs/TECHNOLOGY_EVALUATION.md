@@ -526,11 +526,13 @@ decision trail is visible.
 - **Decision:** no new dependency and no breaking API change. Resource use is
   sampled once per heartbeat and exposed as advisory state.
 
-### Phase 4 — simulation (planned)
+### Phase 4 — simulation (completed)
 
-- **httpx / FastAPI TestClient:** drive simulated workers; no Ray needed.
-- **Decision:** simulated workers use the same HTTP contract as real ones and
-  are always marked `simulated: true`.
+- **Implementation:** `python -m opencompute.simulation` runs up to 32
+  concurrent simulated Worker Agents against the Coordinator using the normal
+  HTTP contract. Worker IDs are distinct and all are marked `simulated: true`.
+- **Decision:** no Ray or new runtime dependency. This simulates agent
+  connections and heartbeats, not separate hardware or compute capacity.
 
 ### Phase 5 — intelligent routing (planned)
 

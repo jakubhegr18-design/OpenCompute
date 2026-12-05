@@ -55,6 +55,37 @@ python -m opencompute.agent --worker-id pc1-once --once
 The worker will go offline after the Coordinator timeout because no heartbeats
 follow, which is expected for `--once`.
 
+## Run a local simulation (Phase 4)
+
+Start the Coordinator first, then run this in another terminal:
+
+```powershell
+python -m opencompute.simulation --workers 3
+```
+
+The launcher starts multiple Worker Agents concurrently, assigns each a unique
+ID (`pc1-sim-01`, `pc1-sim-02`, and so on), and always marks them as simulated.
+They use the same registration and heartbeat API as regular agents. Press
+**Ctrl+C** to stop every worker started by this launcher. A failed worker stops
+its peers and makes the launcher exit with an error.
+
+Options:
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `--workers COUNT` | `3` | Number of workers, from 1 to 32 |
+| `--worker-id-prefix PREFIX` | `pc1-sim` | Prefix used to build unique worker IDs |
+| `--display-name-prefix PREFIX` | `PC1 simulated worker` | Display name prefix |
+| `--coordinator-url URL` | Agent environment setting or localhost | Coordinator base URL |
+| `--heartbeat-interval SECONDS` | `5` | Time between heartbeats |
+| `--monitor` | off | Sample host usage for each simulated worker |
+
+The launcher validates all worker IDs and settings before starting any worker.
+Monitoring stays off by default to avoid sampling the same physical resources
+many times. Simulated workers do not receive virtual hardware or isolated
+compute capacity: each one reports the host's detected hardware. The `simulated`
+flag is descriptive and is not an authorization or trust boundary.
+
 ### Command-line options
 
 | Option | Meaning |

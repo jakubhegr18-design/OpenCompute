@@ -8,7 +8,7 @@ coordinates their computing resources for AI workloads.
 > isolation. Run it only on localhost or a trusted network you control, and never
 > expose it to the public internet. See the warning and disclaimer below.
 
-> Status: **Phase 3.3 complete** — the Worker Agent detects hardware, registers,
+> Status: **Phase 4 complete** — the Worker Agent detects hardware, registers,
 > sends heartbeats and now includes live CPU, RAM and GPU utilization samples.
 > Workers declare resource limits and the Coordinator reports whether each worker
 > is currently accepting tasks.
@@ -45,7 +45,7 @@ See [Limitations](#limitations) and [Disclaimer](#disclaimer) for details.
 
 ## Current milestone
 
-The Coordinator can:
+The Coordinator and local simulation can:
 
 - Register a worker (real or simulated) with validated hardware data.
 - Reject duplicate worker IDs with `409 Conflict`.
@@ -59,6 +59,7 @@ The Coordinator can:
   `accepting_tasks: false`.
 
 Worker registrations are stored in SQLite and survive Coordinator restarts.
+The local simulator can run several marked simulated Worker Agents at once.
 The storage adapter implements the existing `WorkerStore` interface, so the
 HTTP API and Worker Agent contract are unchanged. The database is local to the
 Coordinator and does not add authentication or encryption.
@@ -234,6 +235,25 @@ and first-GPU sample. To register once and exit:
 python -m opencompute.agent --worker-id pc1-once --once
 ```
 
+### Run multiple simulated workers
+
+With the Coordinator running on the same PC, open another terminal and run:
+
+```powershell
+python -m opencompute.simulation --workers 3
+```
+
+This starts `pc1-sim-01`, `pc1-sim-02` and `pc1-sim-03` using the regular
+Worker Agent HTTP contract. They appear in the Coordinator as simulated
+workers. Press **Ctrl+C** to stop the simulator and all agents it started.
+Monitoring is off by default because these agents share one physical machine;
+enable it with `--monitor` if you want to observe repeated host samples.
+
+The simulation does not create virtual hardware or additional compute
+capacity. Each worker reports the same host's detected hardware. The launcher
+allows up to 32 workers. See [docs/WORKER_AGENT.md](docs/WORKER_AGENT.md) for
+options and limitations.
+
 Agent settings can also come from environment variables:
 
 | Environment variable | Default | Meaning |
@@ -344,7 +364,7 @@ ourselves.
    - Part 1: hardware detection — done
    - Part 2: register with the Coordinator and send heartbeats — done
    - Part 3: live resource monitoring and limits — done
-4. Simulation: multiple virtual workers on PC1
+4. Simulation: multiple simulated workers on PC1 — done
 5. Intelligent routing
 6. Multi-computer networking
 7. AI inference (Ollama, llama.cpp, LocalAI; research exo and Petals)
