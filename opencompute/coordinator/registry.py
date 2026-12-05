@@ -5,7 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .clock import Clock, SystemClock
-from .models import Worker, WorkerRegistration, WorkerStatus
+from .models import (
+    Worker,
+    WorkerMetrics,
+    WorkerRegistration,
+    WorkerStatus,
+)
 from .store import WorkerStore
 
 
@@ -52,14 +57,28 @@ class WorkerRegistry:
         worker_id: str,
         *,
         now: datetime | None = None,
+        metrics: WorkerMetrics | None = None,
     ) -> Worker | None:
         """Refresh a worker's ``last_seen_at`` and mark it online.
+
+        When ``metrics`` is provided, the sample is stored and compared with
+        the worker's declared limits to update ``accepting_tasks``.
 
         Returns ``None`` when the worker is not registered. The store performs
         the read-modify-write atomically, so a concurrent offline sweep cannot
         leave a heartbeating worker offline.
         """
-        return self._store.record_heartbeat(worker_id, now or self._clock.now())
+        worker = self._store.get(worker_id)
+        if worker is None:
+            return None
+
+        accepting_tasks = worker.limits.allows(metrics) if metrics is not None else None
+        return self._store.record_heartbeat(
+            worker_id,
+            now or self._clock.now(),
+            metrics=metrics,
+            accepting_tasks=accepting_tasks,
+        )
 
     def mark_stale_workers_offline(
         self,

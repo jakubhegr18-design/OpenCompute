@@ -15,7 +15,7 @@ import threading
 from datetime import datetime
 from typing import Protocol
 
-from .models import Worker, WorkerStatus
+from .models import Worker, WorkerMetrics, WorkerStatus
 
 
 class DuplicateWorkerError(Exception):
@@ -38,9 +38,18 @@ class WorkerStore(Protocol):
     def list(self, status: WorkerStatus | None = None) -> list[Worker]:
         """Return workers, optionally filtered by status."""
 
-    def record_heartbeat(self, worker_id: str, seen_at: datetime) -> Worker | None:
+    def record_heartbeat(
+        self,
+        worker_id: str,
+        seen_at: datetime,
+        *,
+        metrics: WorkerMetrics | None = None,
+        accepting_tasks: bool | None = None,
+    ) -> Worker | None:
         """Atomically mark a worker online and refresh ``last_seen_at``.
 
+        When ``metrics`` is provided it replaces the stored sample, and
+        ``accepting_tasks`` replaces the stored flag if it is not ``None``.
         Returns the updated worker, or ``None`` if the ID is unknown.
         """
 
@@ -82,7 +91,14 @@ class InMemoryWorkerStore:
             return workers
         return [worker for worker in workers if worker.status is status]
 
-    def record_heartbeat(self, worker_id: str, seen_at: datetime) -> Worker | None:
+    def record_heartbeat(
+        self,
+        worker_id: str,
+        seen_at: datetime,
+        *,
+        metrics: WorkerMetrics | None = None,
+        accepting_tasks: bool | None = None,
+    ) -> Worker | None:
         with self._lock:
             worker = self._workers.get(worker_id)
             if worker is None:
@@ -90,12 +106,16 @@ class InMemoryWorkerStore:
 
             # Replacing the frozen model keeps stored workers immutable from
             # the perspective of API callers.
-            updated = worker.model_copy(
-                update={
-                    "last_seen_at": seen_at,
-                    "status": WorkerStatus.ONLINE,
-                }
-            )
+            update: dict[str, object] = {
+                "last_seen_at": seen_at,
+                "status": WorkerStatus.ONLINE,
+            }
+            if metrics is not None:
+                update["metrics"] = metrics
+                if accepting_tasks is not None:
+                    update["accepting_tasks"] = accepting_tasks
+
+            updated = worker.model_copy(update=update)
             self._workers[worker_id] = updated
             return updated
 
@@ -107,9 +127,7 @@ class InMemoryWorkerStore:
                     worker.status is WorkerStatus.ONLINE
                     and worker.last_seen_at <= cutoff
                 ):
-                    updated = worker.model_copy(
-                        update={"status": WorkerStatus.OFFLINE}
-                    )
+                    updated = worker.model_copy(update={"status": WorkerStatus.OFFLINE})
                     self._workers[worker_id] = updated
                     offline.append(updated)
             return offline

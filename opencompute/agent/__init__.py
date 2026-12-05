@@ -19,6 +19,7 @@ from .mapping import (
     MissingHardwareError,
     build_registration,
 )
+from .monitoring import ResourceSampler
 from .runner import WorkerAgent
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "HardwareRegistrationError",
     "InvalidHardwareError",
     "MissingHardwareError",
+    "ResourceSampler",
     "WorkerAgent",
     "build_registration",
 ]

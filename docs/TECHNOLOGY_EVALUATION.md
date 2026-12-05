@@ -459,8 +459,8 @@ decision trail is visible.
   unavailable values. No new dependency; no Coordinator changes.
 - **Future:** Ollama `/api/tags` and `/api/ps`, and llama.cpp `/props` and
   `/metrics`, remain Phase 7 integration points. The Worker Agent (Phase 3.2)
-  reuses this module to populate registration data; live monitoring and
-  resource limits remain Phase 3.3.
+  reuses this module to populate registration data; Phase 3.3 adds live sampling
+  and advisory resource limits on top of it.
 
 ### Phase 3, part 2 — worker agent (completed)
 
@@ -494,6 +494,37 @@ decision trail is visible.
   a client of the existing registry, not a cluster runtime.
 - **Decision:** no new dependency and no Coordinator API change. The agent is a
   separate foreground package under `opencompute/agent/`.
+
+### Phase 3, part 3 — live monitoring and limits (completed)
+
+- **`psutil` (already installed, BSD-3-Clause):** reused for CPU and RAM
+  sampling. `cpu_percent(interval=None)` reports usage since the previous call,
+  and `virtual_memory()` supplies percent and used bytes. No new dependency.
+- **GPU sampling:** reuses `detect_nvidia_gpus()` (NVML when available,
+  `nvidia-smi` otherwise) on every heartbeat. Only the first GPU is sampled
+  because the registration contract describes one GPU. Calling `nvidia-smi`
+  every few seconds is acceptable at this scale and avoids keeping a driver
+  handle open; it can be replaced by a persistent NVML handle if overhead
+  becomes measurable.
+- **Sampling location:** sampling lives in the agent, not the Coordinator. The
+  Coordinator stays a storage and policy boundary with no access to worker
+  hardware. Each heartbeat carries one optional `metrics` object; a bodyless
+  heartbeat remains valid and backward compatible.
+- **Limit evaluation:** the Coordinator compares the sample with the worker's
+  declared limits and stores `accepting_tasks`. Doing this server-side keeps the
+  policy consistent across agents, but the flag is advisory until task routing
+  exists. Missing measurements are ignored so a machine without a GPU is not
+  excluded by GPU limits.
+- **Fault isolation:** each measurement is independent. A failed CPU, RAM or GPU
+  read becomes `null`; an unexpected sampler exception still sends the heartbeat
+  without metrics. `psutil.cpu_percent` is primed in the sampler constructor so
+  the first sample is meaningful.
+- **Alternatives rejected:** a Prometheus/OpenTelemetry metrics stack is too much
+  operational weight for one local process; a dedicated sampling thread adds
+  lifecycle complexity without a consumer that needs sub-heartbeat resolution;
+  adding metrics to registration would make them stale immediately.
+- **Decision:** no new dependency and no breaking API change. Resource use is
+  sampled once per heartbeat and exposed as advisory state.
 
 ### Phase 4 — simulation (planned)
 

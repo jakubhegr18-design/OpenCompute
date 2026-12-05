@@ -22,6 +22,8 @@ Tag = Annotated[
     Field(min_length=1, max_length=32, pattern=r"^[a-z0-9._:-]+$"),
 ]
 
+Percent = Annotated[float, Field(ge=0, le=100)]
+
 
 class WorkerStatus(StrEnum):
     """Lifecycle state of a worker.
@@ -67,6 +69,105 @@ class HardwareInfo(BaseModel):
         return self
 
 
+class WorkerLimits(BaseModel):
+    """Resource thresholds a worker agrees to stay within.
+
+    These are self-imposed limits declared by the worker agent. They do not
+    throttle anything yet; they let the Coordinator mark a worker as no longer
+    accepting tasks when a live sample exceeds a threshold.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_cpu_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        examples=[90.0],
+        description="Highest CPU utilization the worker accepts for new tasks.",
+    )
+    max_memory_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        examples=[90.0],
+        description="Highest RAM utilization the worker accepts for new tasks.",
+    )
+    max_gpu_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        examples=[90.0],
+        description="Highest GPU utilization the worker accepts for new tasks.",
+    )
+    max_vram_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        examples=[90.0],
+        description="Highest VRAM utilization the worker accepts for new tasks.",
+    )
+
+    def allows(self, metrics: WorkerMetrics) -> bool:
+        """Return whether a live sample is inside all configured limits.
+
+        A missing measurement is ignored rather than treated as a failure, so
+        a machine without a GPU is not excluded by GPU limits.
+        """
+        checks = (
+            (metrics.cpu_percent, self.max_cpu_percent),
+            (metrics.memory_percent, self.max_memory_percent),
+            (metrics.gpu_utilization_percent, self.max_gpu_percent),
+            (metrics.vram_percent, self.max_vram_percent),
+        )
+        return all(value is None or value <= limit for value, limit in checks)
+
+
+class WorkerMetrics(BaseModel):
+    """A live resource sample sent with a heartbeat.
+
+    Every value is optional and ``None`` means "not measured", never zero.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cpu_percent: Percent | None = Field(
+        default=None,
+        examples=[23.5],
+        description="CPU utilization since the previous sample.",
+    )
+    memory_percent: Percent | None = Field(
+        default=None,
+        examples=[61.2],
+        description="Physical RAM utilization at sample time.",
+    )
+    memory_used_mb: int | None = Field(
+        default=None,
+        ge=0,
+        examples=[9950],
+        description="Physical RAM in use, in MB.",
+    )
+    gpu_utilization_percent: Percent | None = Field(
+        default=None,
+        examples=[7.0],
+        description="First GPU compute utilization at sample time.",
+    )
+    vram_percent: Percent | None = Field(
+        default=None,
+        examples=[14.8],
+        description="First GPU VRAM utilization at sample time.",
+    )
+    vram_used_mb: int | None = Field(
+        default=None,
+        ge=0,
+        examples=[1210],
+        description="First GPU VRAM in use, in MB.",
+    )
+    sampled_at: datetime = Field(
+        description="UTC timestamp when this sample was taken."
+    )
+
+
 class WorkerRegistration(BaseModel):
     """Data a worker sends to register with the Coordinator."""
 
@@ -87,6 +188,10 @@ class WorkerRegistration(BaseModel):
     )
     hardware: HardwareInfo
     tags: list[Tag] = Field(default_factory=list, max_length=20)
+    limits: WorkerLimits = Field(
+        default_factory=WorkerLimits,
+        description="Self-imposed resource thresholds for accepting new tasks.",
+    )
     agent_version: str | None = Field(
         default=None,
         min_length=1,
@@ -99,9 +204,31 @@ class Worker(WorkerRegistration):
     """A registered worker as stored and returned by the Coordinator."""
 
     status: WorkerStatus = Field(default=WorkerStatus.ONLINE, examples=["online"])
+    metrics: WorkerMetrics | None = Field(
+        default=None,
+        description="Most recent live resource sample, if the agent sent one.",
+    )
+    accepting_tasks: bool = Field(
+        default=True,
+        description=(
+            "False when the latest sample exceeded a worker limit. The "
+            "Coordinator does not throttle work yet; this is advisory."
+        ),
+    )
     registered_at: datetime = Field(
         description="UTC timestamp when the worker first registered."
     )
     last_seen_at: datetime = Field(
         description="UTC timestamp of the last heartbeat or registration."
+    )
+
+
+class WorkerHeartbeat(BaseModel):
+    """Optional body of a heartbeat, carrying a live resource sample."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    metrics: WorkerMetrics | None = Field(
+        default=None,
+        description="Live sample to store with this heartbeat.",
     )

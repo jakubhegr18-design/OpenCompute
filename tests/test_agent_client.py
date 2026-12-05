@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -16,8 +17,10 @@ from opencompute.agent.client import (
 )
 from opencompute.agent.config import AgentSettings
 from opencompute.agent.mapping import build_registration
-from opencompute.coordinator.models import WorkerRegistration
+from opencompute.coordinator.models import WorkerMetrics, WorkerRegistration
 from opencompute.hardware.models import CpuInfo, HardwareInfo, MemoryInfo
+
+NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def worker_payload() -> dict[str, Any]:
@@ -100,6 +103,57 @@ def test_heartbeat_posts_to_the_worker_path() -> None:
     assert seen["method"] == "POST"
     assert seen["path"] == "/api/v1/workers/test-worker/heartbeat"
     assert worker.worker_id == "test-worker"
+
+
+def test_heartbeat_sends_metrics_as_the_body() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=worker_payload())
+
+    client, http_client = make_client(handler)
+    metrics = WorkerMetrics(
+        cpu_percent=42.5,
+        memory_percent=61.2,
+        memory_used_mb=9950,
+        gpu_utilization_percent=7.0,
+        vram_percent=14.8,
+        vram_used_mb=1210,
+        sampled_at=NOW,
+    )
+    try:
+        client.heartbeat("test-worker", metrics)
+    finally:
+        http_client.close()
+
+    assert seen["body"] == {
+        "metrics": {
+            "cpu_percent": 42.5,
+            "memory_percent": 61.2,
+            "memory_used_mb": 9950,
+            "gpu_utilization_percent": 7.0,
+            "vram_percent": 14.8,
+            "vram_used_mb": 1210,
+            "sampled_at": "2026-01-01T12:00:00Z",
+        }
+    }
+
+
+def test_heartbeat_without_metrics_sends_no_body() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["content"] = request.content
+        return httpx.Response(200, json=worker_payload())
+
+    client, http_client = make_client(handler)
+    try:
+        client.heartbeat("test-worker")
+    finally:
+        http_client.close()
+
+    assert seen["content"] == b""
 
 
 def test_conflict_raises_response_error() -> None:

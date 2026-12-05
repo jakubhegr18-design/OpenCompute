@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..coordinator.models import HardwareInfo as RegistrationHardwareInfo
-from ..coordinator.models import WorkerRegistration
+from ..coordinator.models import WorkerLimits, WorkerRegistration
 from ..hardware.models import HardwareInfo
 from .config import AgentSettings
 
@@ -81,6 +81,12 @@ def build_registration(
                 vram_mb=vram_mb,
             ),
             tags=settings.tags,
+            limits=WorkerLimits(
+                max_cpu_percent=settings.max_cpu_percent,
+                max_memory_percent=settings.max_memory_percent,
+                max_gpu_percent=settings.max_gpu_percent,
+                max_vram_percent=settings.max_vram_percent,
+            ),
             agent_version=__version__,
         )
     except ValidationError as exc:

@@ -12,7 +12,12 @@ from opencompute.agent.client import (
 )
 from opencompute.agent.config import AgentSettings
 from opencompute.agent.runner import WorkerAgent
-from opencompute.coordinator.models import Worker, WorkerRegistration, WorkerStatus
+from opencompute.coordinator.models import (
+    Worker,
+    WorkerMetrics,
+    WorkerRegistration,
+    WorkerStatus,
+)
 from opencompute.hardware.models import CpuInfo, HardwareInfo, MemoryInfo
 
 NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -23,6 +28,9 @@ def make_settings(**overrides: object) -> AgentSettings:
         "worker_id": "pc1",
         "heartbeat_interval_seconds": 0.001,
         "retry_interval_seconds": 0.001,
+        # Real monitoring would call psutil and nvidia-smi on every heartbeat.
+        # Tests that need metrics inject a deterministic sampler instead.
+        "monitor_enabled": False,
     }
     values.update(overrides)
     return AgentSettings(_env_file=None, **values)
@@ -57,6 +65,7 @@ class FakeClient:
     ) -> None:
         self.registrations: list[WorkerRegistration] = []
         self.heartbeats: list[str] = []
+        self.metrics: list[WorkerMetrics | None] = []
         self._register_errors = list(register_errors or [])
         self._heartbeat_errors = list(heartbeat_errors or [])
         self._stop_event = stop_event
@@ -67,8 +76,13 @@ class FakeClient:
         self._raise_scripted(self._register_errors)
         return make_worker(registration)
 
-    def heartbeat(self, worker_id: str) -> Worker:
+    def heartbeat(
+        self,
+        worker_id: str,
+        metrics: WorkerMetrics | None = None,
+    ) -> Worker:
         self.heartbeats.append(worker_id)
+        self.metrics.append(metrics)
         self._raise_scripted(self._heartbeat_errors)
         if (
             self._stop_event is not None
@@ -108,6 +122,7 @@ def test_registers_and_sends_heartbeats_until_stopped() -> None:
     assert len(client.registrations) == 1
     assert client.registrations[0].worker_id == "pc1"
     assert client.heartbeats == ["pc1", "pc1"]
+    assert client.metrics == [None, None]
 
 
 def test_register_only_does_not_heartbeat() -> None:
@@ -202,6 +217,63 @@ def test_permanent_heartbeat_rejection_stops_with_failure() -> None:
 
     assert agent.run(stop) is False
     assert client.heartbeats == ["pc1"]
+
+
+def test_heartbeats_carry_sampled_metrics() -> None:
+    stop = threading.Event()
+    client = FakeClient(stop_event=stop, stop_after_heartbeats=2)
+    sample = WorkerMetrics(cpu_percent=12.5, memory_percent=40, sampled_at=NOW)
+    agent = WorkerAgent(
+        client,
+        make_settings(monitor_enabled=True),
+        detector=make_hardware,
+        sampler=lambda: sample,
+    )  # type: ignore[arg-type]
+
+    assert agent.run(stop) is True
+
+    assert client.heartbeats == ["pc1", "pc1"]
+    assert client.metrics == [sample, sample]
+
+
+def test_sampler_failure_sends_heartbeat_without_metrics() -> None:
+    stop = threading.Event()
+    client = FakeClient(stop_event=stop, stop_after_heartbeats=2)
+
+    def failing_sampler() -> WorkerMetrics:
+        raise RuntimeError("sampling failed")
+
+    agent = WorkerAgent(
+        client,
+        make_settings(monitor_enabled=True),
+        detector=make_hardware,
+        sampler=failing_sampler,
+    )  # type: ignore[arg-type]
+
+    assert agent.run(stop) is True
+
+    assert client.heartbeats == ["pc1", "pc1"]
+    assert client.metrics == [None, None]
+
+
+def test_disabled_monitoring_never_calls_the_sampler() -> None:
+    stop = threading.Event()
+    client = FakeClient(stop_event=stop, stop_after_heartbeats=2)
+
+    def unexpected_sampler() -> WorkerMetrics:
+        raise AssertionError("sampler must not be called when monitoring is off")
+
+    agent = WorkerAgent(
+        client,
+        make_settings(monitor_enabled=False),
+        detector=make_hardware,
+        sampler=unexpected_sampler,
+    )  # type: ignore[arg-type]
+
+    assert agent.run(stop) is True
+
+    assert client.heartbeats == ["pc1", "pc1"]
+    assert client.metrics == [None, None]
 
 
 def test_missing_hardware_stops_before_registration() -> None:

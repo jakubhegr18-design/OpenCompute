@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from .models import Worker, WorkerRegistration, WorkerStatus
+from .models import (
+    Worker,
+    WorkerHeartbeat,
+    WorkerRegistration,
+    WorkerStatus,
+)
 from .registry import WorkerRegistry
 from .store import DuplicateWorkerError
 
@@ -93,20 +98,24 @@ def get_worker(
     "/{worker_id}/heartbeat",
     response_model=Worker,
     summary="Send a worker heartbeat",
-    responses={
-        status.HTTP_404_NOT_FOUND: {"description": "Worker not registered"}
-    },
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Worker not registered"}},
 )
 def worker_heartbeat(
     worker_id: str,
+    payload: WorkerHeartbeat | None = None,
     registry: WorkerRegistry = Depends(get_registry),
 ) -> Worker:
     """Record a heartbeat for a registered worker.
 
     The heartbeat refreshes ``last_seen_at`` and marks the worker online again
-    if it had been declared offline. Unknown worker IDs return ``404``.
+    if it had been declared offline. The body is optional; when it contains
+    ``metrics``, the live sample is stored and compared with the worker's
+    declared limits. Unknown worker IDs return ``404``.
     """
-    worker = registry.heartbeat(worker_id)
+    worker = registry.heartbeat(
+        worker_id,
+        metrics=payload.metrics if payload is not None else None,
+    )
     if worker is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

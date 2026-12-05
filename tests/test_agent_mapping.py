@@ -54,6 +54,32 @@ def test_builds_registration_from_full_hardware() -> None:
     assert registration.hardware.vram_mb == 8192
 
 
+def test_configured_limits_are_sent_with_the_registration() -> None:
+    registration = build_registration(
+        make_hardware(),
+        make_settings(
+            max_cpu_percent=50,
+            max_memory_percent=60,
+            max_gpu_percent=70,
+            max_vram_percent=80,
+        ),
+    )
+
+    assert registration.limits.max_cpu_percent == 50.0
+    assert registration.limits.max_memory_percent == 60.0
+    assert registration.limits.max_gpu_percent == 70.0
+    assert registration.limits.max_vram_percent == 80.0
+
+
+def test_default_limits_are_sent_with_the_registration() -> None:
+    registration = build_registration(make_hardware(), make_settings())
+
+    assert registration.limits.max_cpu_percent == 90.0
+    assert registration.limits.max_memory_percent == 90.0
+    assert registration.limits.max_gpu_percent == 90.0
+    assert registration.limits.max_vram_percent == 90.0
+
+
 def test_no_gpu_registers_without_gpu_fields() -> None:
     registration = build_registration(make_hardware(), make_settings())
 

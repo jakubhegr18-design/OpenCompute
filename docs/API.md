@@ -1,4 +1,4 @@
-# OpenCompute Coordinator API (Phase 2)
+# OpenCompute Coordinator API
 
 Base URL during local development: `http://127.0.0.1:8000`
 
@@ -22,6 +22,7 @@ A worker sends its identity, a `simulated` flag, and its hardware description.
 | `simulated` | boolean | yes | `true` for virtual workers, `false` for real computers |
 | `hardware` | object | yes | see below |
 | `tags` | array of strings | no | max 20; lowercase `a-z0-9._:-`, max 32 chars each |
+| `limits` | object | no | self-imposed resource thresholds; defaults to 90% for each |
 | `agent_version` | string | no | 1–50 characters |
 
 `hardware`:
@@ -35,11 +36,24 @@ A worker sends its identity, a `simulated` flag, and its hardware description.
 | `gpu_model` | string or null | no | 1–200 characters |
 | `vram_mb` | integer or null | no | ≥ 0; requires `gpu_model` |
 
+`limits`:
+
+| Field | Type | Default | Meaning |
+|---|---|---:|---|
+| `max_cpu_percent` | number | `90` | Highest CPU utilization for accepting tasks |
+| `max_memory_percent` | number | `90` | Highest RAM utilization |
+| `max_gpu_percent` | number | `90` | Highest GPU utilization |
+| `max_vram_percent` | number | `90` | Highest VRAM utilization |
+
+Each limit must be greater than 0 and at most 100.
+
 The Coordinator adds:
 
 | Field | Meaning |
 |---|---|
 | `status` | `online` or `offline`; set by registration, heartbeats and the monitor |
+| `metrics` | Most recent live resource sample, or `null` |
+| `accepting_tasks` | `false` when the latest sample exceeds a declared limit; advisory |
 | `registered_at` | UTC timestamp of first registration |
 | `last_seen_at` | UTC timestamp of the last registration or heartbeat |
 
@@ -87,6 +101,12 @@ Request:
     "vram_mb": 8188
   },
   "tags": ["gpu", "local"],
+  "limits": {
+    "max_cpu_percent": 90,
+    "max_memory_percent": 90,
+    "max_gpu_percent": 90,
+    "max_vram_percent": 90
+  },
   "agent_version": "0.1.0"
 }
 ```
@@ -107,8 +127,16 @@ Response (`201`):
     "vram_mb": 8188
   },
   "tags": ["gpu", "local"],
+  "limits": {
+    "max_cpu_percent": 90,
+    "max_memory_percent": 90,
+    "max_gpu_percent": 90,
+    "max_vram_percent": 90
+  },
   "agent_version": "0.1.0",
   "status": "online",
+  "metrics": null,
+  "accepting_tasks": true,
   "registered_at": "2026-12-04T19:00:00Z",
   "last_seen_at": "2026-12-04T19:00:00Z"
 }
@@ -143,19 +171,46 @@ Return one worker.
 
 ### `POST /api/v1/workers/{worker_id}/heartbeat`
 
-Record a heartbeat. No request body is required.
+Record a heartbeat. The request body is optional.
 
 - **200 OK** — updated worker object. `last_seen_at` is refreshed and the
   worker is marked `online` if it had been offline.
 - **404 Not Found** — the worker is not registered.
+- **422 Unprocessable Entity** — the optional metrics body is invalid.
 
 ```json
 { "detail": "Worker 'unknown' not found" }
 ```
 
-Heartbeats are safe to send concurrently. The store updates `last_seen_at` and
-status atomically, so a heartbeat cannot be lost to a simultaneously running
-offline sweep.
+Without a body, only `last_seen_at` and `status` change. With a body, the live
+sample is stored and compared with the worker's limits:
+
+```json
+{
+  "metrics": {
+    "cpu_percent": 96.0,
+    "memory_percent": 61.2,
+    "memory_used_mb": 9950,
+    "gpu_utilization_percent": 7.0,
+    "vram_percent": 14.8,
+    "vram_used_mb": 1210,
+    "sampled_at": "2026-12-04T19:00:05Z"
+  }
+}
+```
+
+Every metric is optional, and `sampled_at` is required when `metrics` is
+present. `null` means "not measured". The Coordinator sets `accepting_tasks` to
+`false` when a measured value exceeds the corresponding limit; missing values
+are ignored. If a heartbeat has no metrics, the previous sample and
+`accepting_tasks` flag are kept.
+
+Limits are advisory: the Coordinator records the flag but does not schedule or
+throttle tasks yet.
+
+Heartbeats are safe to send concurrently. The store updates `last_seen_at`,
+metrics and status atomically, so a heartbeat cannot be lost to a simultaneously
+running offline sweep.
 
 ## Configuration
 
@@ -209,6 +264,12 @@ $body = @{
         vram_mb        = 8188
     }
     tags          = @("gpu", "local")
+    limits        = @{
+        max_cpu_percent    = 90
+        max_memory_percent = 90
+        max_gpu_percent    = 90
+        max_vram_percent   = 90
+    }
     agent_version = "0.1.0"
 } | ConvertTo-Json -Depth 5
 
@@ -221,7 +282,8 @@ Invoke-RestMethod -Method Post `
 ### Register a real worker with the Worker Agent
 
 The Worker Agent detects this computer's hardware and fills in the registration
-body automatically. Keep the Coordinator running and use a second window:
+body automatically. Every heartbeat also carries a live resource sample. Keep
+the Coordinator running and use a second window:
 
 ```powershell
 cd C:\Users\petrh\Documents\OpenCompute
@@ -251,6 +313,31 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/workers/pc1-sim-01"
 Invoke-RestMethod -Method Post `
     -Uri "http://127.0.0.1:8000/api/v1/workers/pc1-sim-01/heartbeat"
 ```
+
+### Send a heartbeat with live metrics
+
+```powershell
+$heartbeat = @{
+    metrics = @{
+        cpu_percent             = 96.0
+        memory_percent          = 61.2
+        memory_used_mb          = 9950
+        gpu_utilization_percent = 7.0
+        vram_percent            = 14.8
+        vram_used_mb            = 1210
+        sampled_at              = (Get-Date).ToUniversalTime().ToString("o")
+    }
+} | ConvertTo-Json -Depth 3
+
+Invoke-RestMethod -Method Post `
+    -Uri "http://127.0.0.1:8000/api/v1/workers/pc1-sim-01/heartbeat" `
+    -ContentType "application/json" `
+    -Body $heartbeat |
+    Select-Object worker_id, accepting_tasks, metrics
+```
+
+Register the worker with custom limits to see `accepting_tasks` change. For
+example, register with `max_cpu_percent = 50` and send a sample above 50.
 
 ### Filter by status
 

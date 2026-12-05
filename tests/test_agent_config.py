@@ -7,7 +7,7 @@ import re
 import pytest
 from pydantic import ValidationError
 
-from opencompute.agent.__main__ import main
+from opencompute.agent.__main__ import _build_settings, _parse_args, main
 from opencompute.agent.config import AgentSettings
 
 
@@ -21,6 +21,11 @@ def test_defaults_are_local_and_real() -> None:
     assert settings.heartbeat_interval_seconds == 5.0
     assert settings.retry_interval_seconds == 5.0
     assert settings.request_timeout_seconds == 5.0
+    assert settings.monitor_enabled is True
+    assert settings.max_cpu_percent == 90.0
+    assert settings.max_memory_percent == 90.0
+    assert settings.max_gpu_percent == 90.0
+    assert settings.max_vram_percent == 90.0
 
 
 def test_environment_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,6 +44,63 @@ def test_environment_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.simulated is True
     assert settings.tags == ["gpu", "lab"]
     assert settings.heartbeat_interval_seconds == 2.5
+
+
+def test_monitoring_environment_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_MONITOR_ENABLED", "false")
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_MAX_CPU_PERCENT", "55")
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT", "65")
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_MAX_GPU_PERCENT", "75")
+    monkeypatch.setenv("OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT", "85")
+
+    settings = AgentSettings(_env_file=None)
+
+    assert settings.monitor_enabled is False
+    assert settings.max_cpu_percent == 55.0
+    assert settings.max_memory_percent == 65.0
+    assert settings.max_gpu_percent == 75.0
+    assert settings.max_vram_percent == 85.0
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_cpu_percent",
+        "max_memory_percent",
+        "max_gpu_percent",
+        "max_vram_percent",
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1, 100.1, 101])
+def test_limits_must_be_within_the_valid_range(field: str, value: float) -> None:
+    with pytest.raises(ValidationError):
+        AgentSettings(_env_file=None, **{field: value})
+
+
+def test_cli_monitoring_overrides_are_applied() -> None:
+    args = _parse_args(
+        [
+            "--no-monitor",
+            "--max-cpu-percent",
+            "50",
+            "--max-memory-percent",
+            "60",
+            "--max-gpu-percent",
+            "70",
+            "--max-vram-percent",
+            "80",
+        ]
+    )
+
+    settings = _build_settings(args)
+
+    assert settings.monitor_enabled is False
+    assert settings.max_cpu_percent == 50.0
+    assert settings.max_memory_percent == 60.0
+    assert settings.max_gpu_percent == 70.0
+    assert settings.max_vram_percent == 80.0
 
 
 def test_invalid_url_is_rejected() -> None:

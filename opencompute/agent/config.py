@@ -11,6 +11,11 @@ Values can be overridden with environment variables prefixed with
     OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS (default 5)
     OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS     (default 5)
     OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS    (default 5)
+    OPENCOMPUTE_AGENT_MONITOR_ENABLED            (default true)
+    OPENCOMPUTE_AGENT_MAX_CPU_PERCENT            (default 90)
+    OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT         (default 90)
+    OPENCOMPUTE_AGENT_MAX_GPU_PERCENT            (default 90)
+    OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT           (default 90)
 """
 
 from __future__ import annotations
@@ -69,6 +74,34 @@ class AgentSettings(BaseSettings):
         default=5.0,
         gt=0,
         description="HTTP timeout for Coordinator requests.",
+    )
+    monitor_enabled: bool = Field(
+        default=True,
+        description="Whether to sample live CPU, RAM and GPU usage.",
+    )
+    max_cpu_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        description="CPU utilization above which the worker stops accepting tasks.",
+    )
+    max_memory_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        description="RAM utilization above which the worker stops accepting tasks.",
+    )
+    max_gpu_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        description="GPU utilization above which the worker stops accepting tasks.",
+    )
+    max_vram_percent: float = Field(
+        default=90.0,
+        gt=0,
+        le=100,
+        description="VRAM utilization above which the worker stops accepting tasks.",
     )
 
     @field_validator("coordinator_url")

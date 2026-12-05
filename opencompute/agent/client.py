@@ -10,7 +10,7 @@ from __future__ import annotations
 import httpx
 from pydantic import ValidationError
 
-from ..coordinator.models import Worker, WorkerRegistration
+from ..coordinator.models import Worker, WorkerMetrics, WorkerRegistration
 
 WORKERS_PATH = "/api/v1/workers"
 
@@ -59,10 +59,26 @@ class CoordinatorClient:
             )
         )
 
-    def heartbeat(self, worker_id: str) -> Worker:
-        """Send one heartbeat, or raise a typed Coordinator error."""
+    def heartbeat(
+        self,
+        worker_id: str,
+        metrics: WorkerMetrics | None = None,
+    ) -> Worker:
+        """Send one heartbeat, or raise a typed Coordinator error.
+
+        When ``metrics`` is provided it is sent as the optional heartbeat body.
+        Without it the request has no body, which keeps older heartbeats valid.
+        """
+        body = (
+            {"metrics": metrics.model_dump(mode="json")}
+            if metrics is not None
+            else None
+        )
         return self._parse_worker(
-            self._post(f"{self._base_url}{WORKERS_PATH}/{worker_id}/heartbeat")
+            self._post(
+                f"{self._base_url}{WORKERS_PATH}/{worker_id}/heartbeat",
+                json=body,
+            )
         )
 
     def close(self) -> None:

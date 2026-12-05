@@ -1,8 +1,9 @@
 """Worker Agent lifecycle: register once, then send heartbeats.
 
-The agent deliberately has a small scope. It detects hardware once, registers
-with the Coordinator and keeps the registration alive with heartbeats. It does
-not monitor resources, execute tasks or run inference.
+The agent detects hardware once, registers with the Coordinator and keeps the
+registration alive with heartbeats. Each heartbeat carries a live resource
+sample so the Coordinator can see current CPU, RAM and GPU usage. The agent
+does not execute tasks or run inference.
 
 Failure policy:
 
@@ -21,7 +22,7 @@ import logging
 import threading
 from collections.abc import Callable
 
-from ..coordinator.models import WorkerRegistration
+from ..coordinator.models import WorkerMetrics, WorkerRegistration
 from ..hardware import detect_hardware
 from ..hardware.models import HardwareInfo
 from .client import (
@@ -31,6 +32,7 @@ from .client import (
 )
 from .config import AgentSettings
 from .mapping import HardwareRegistrationError, build_registration
+from .monitoring import ResourceSampler
 
 LOGGER = logging.getLogger(__name__)
 
@@ -44,10 +46,12 @@ class WorkerAgent:
         settings: AgentSettings,
         *,
         detector: Callable[[], HardwareInfo] = detect_hardware,
+        sampler: Callable[[], WorkerMetrics] | None = None,
     ) -> None:
         self._client = client
         self._settings = settings
         self._detector = detector
+        self._sampler = sampler
 
     def run(
         self,
@@ -88,7 +92,17 @@ class WorkerAgent:
             LOGGER.info("Registration complete; exiting because --once was used")
             return True
 
-        return self._heartbeat_loop(registration, stop)
+        sampler = self._make_sampler()
+        return self._heartbeat_loop(registration, stop, sampler)
+
+    def _make_sampler(self) -> Callable[[], WorkerMetrics] | None:
+        """Return a sampler, or ``None`` when monitoring is disabled."""
+        if not self._settings.monitor_enabled:
+            LOGGER.info("Resource monitoring is disabled")
+            return None
+        if self._sampler is not None:
+            return self._sampler
+        return ResourceSampler().sample
 
     def _ensure_registered(
         self,
@@ -148,6 +162,7 @@ class WorkerAgent:
         self,
         registration: WorkerRegistration,
         stop: threading.Event,
+        sampler: Callable[[], WorkerMetrics] | None,
     ) -> bool:
         """Send heartbeats until stopped, re-registering after a 404.
 
@@ -160,8 +175,12 @@ class WorkerAgent:
 
         while not stop.wait(interval):
             try:
-                worker = self._client.heartbeat(worker_id)
-                LOGGER.debug("Heartbeat accepted (status=%s)", worker.status.value)
+                worker = self._client.heartbeat(worker_id, self._sample(sampler))
+                LOGGER.debug(
+                    "Heartbeat accepted (status=%s, accepting_tasks=%s)",
+                    worker.status.value,
+                    worker.accepting_tasks,
+                )
             except CoordinatorResponseError as exc:
                 if exc.status_code == 404:
                     LOGGER.warning(
@@ -192,3 +211,19 @@ class WorkerAgent:
 
         LOGGER.info("Worker agent stopped")
         return True
+
+    @staticmethod
+    def _sample(
+        sampler: Callable[[], WorkerMetrics] | None,
+    ) -> WorkerMetrics | None:
+        """Take one sample, tolerating a sampler failure."""
+        if sampler is None:
+            return None
+        try:
+            return sampler()
+        except Exception:
+            LOGGER.warning(
+                "Resource sampling failed; sending a heartbeat without metrics",
+                exc_info=True,
+            )
+            return None

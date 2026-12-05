@@ -28,8 +28,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m opencompute.agent",
         description=(
-            "Detect local hardware, register with the OpenCompute Coordinator "
-            "and keep the worker online with heartbeats."
+            "Detect local hardware, register with the OpenCompute Coordinator, "
+            "send live resource samples and keep the worker online with "
+            "heartbeats."
         ),
     )
     parser.add_argument(
@@ -48,6 +49,32 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--heartbeat-interval",
         type=float,
         help="Seconds between heartbeats (default: 5)",
+    )
+    parser.add_argument(
+        "--monitor",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Sample live CPU/RAM/GPU usage (--no-monitor to disable)",
+    )
+    parser.add_argument(
+        "--max-cpu-percent",
+        type=float,
+        help="CPU threshold for accepting tasks (default: 90)",
+    )
+    parser.add_argument(
+        "--max-memory-percent",
+        type=float,
+        help="RAM threshold for accepting tasks (default: 90)",
+    )
+    parser.add_argument(
+        "--max-gpu-percent",
+        type=float,
+        help="GPU threshold for accepting tasks (default: 90)",
+    )
+    parser.add_argument(
+        "--max-vram-percent",
+        type=float,
+        help="VRAM threshold for accepting tasks (default: 90)",
     )
     parser.add_argument(
         "--log-level",
@@ -75,6 +102,16 @@ def _build_settings(args: argparse.Namespace) -> AgentSettings:
         overrides["simulated"] = args.simulated
     if args.heartbeat_interval is not None:
         overrides["heartbeat_interval_seconds"] = args.heartbeat_interval
+    if args.monitor is not None:
+        overrides["monitor_enabled"] = args.monitor
+    if args.max_cpu_percent is not None:
+        overrides["max_cpu_percent"] = args.max_cpu_percent
+    if args.max_memory_percent is not None:
+        overrides["max_memory_percent"] = args.max_memory_percent
+    if args.max_gpu_percent is not None:
+        overrides["max_gpu_percent"] = args.max_gpu_percent
+    if args.max_vram_percent is not None:
+        overrides["max_vram_percent"] = args.max_vram_percent
     return AgentSettings(**overrides)
 
 

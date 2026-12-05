@@ -1,14 +1,14 @@
-# Worker Agent (Phase 3.2)
+# Worker Agent (Phase 3.3)
 
 The Worker Agent turns one computer into an OpenCompute worker. It detects the
-local hardware, registers with the Coordinator and keeps the registration alive
-with heartbeats.
+local hardware, registers with the Coordinator, keeps the registration alive
+with heartbeats and reports live CPU, RAM and GPU utilization.
 
 It is deliberately limited in this phase:
 
-- It **does** detect hardware, register and heartbeat.
-- It does **not** monitor changing resource usage, execute tasks or run
-  inference. Those are Phase 3.3 and later.
+- It **does** detect hardware, register, heartbeat and sample live resources.
+- It **does not** execute tasks or run inference. Resource limits are advisory
+  until task routing exists.
 
 The agent lives in `opencompute/agent/` and is separate from the Coordinator,
 which lives in `opencompute/coordinator/`.
@@ -64,6 +64,11 @@ follow, which is expected for `--once`.
 | `--display-name NAME` | Human-readable name |
 | `--simulated` / `--no-simulated` | Mark the worker as simulated or real |
 | `--heartbeat-interval SECONDS` | Seconds between heartbeats |
+| `--monitor` / `--no-monitor` | Enable or disable live CPU/RAM/GPU sampling |
+| `--max-cpu-percent PERCENT` | CPU limit for `accepting_tasks` (default: 90) |
+| `--max-memory-percent PERCENT` | RAM limit (default: 90) |
+| `--max-gpu-percent PERCENT` | GPU utilization limit (default: 90) |
+| `--max-vram-percent PERCENT` | VRAM utilization limit (default: 90) |
 | `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `--once` | Register once and exit |
 
@@ -82,6 +87,11 @@ Every setting can be supplied with an environment variable prefixed with
 | `OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS` | `5` | Heartbeat interval |
 | `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
 | `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
+| `OPENCOMPUTE_AGENT_MONITOR_ENABLED` | `true` | Sample live CPU/RAM/GPU usage |
+| `OPENCOMPUTE_AGENT_MAX_CPU_PERCENT` | `90` | CPU limit for `accepting_tasks` |
+| `OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT` | `90` | RAM limit |
+| `OPENCOMPUTE_AGENT_MAX_GPU_PERCENT` | `90` | GPU utilization limit |
+| `OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT` | `90` | VRAM utilization limit |
 
 Command-line options override environment variables.
 
@@ -149,6 +159,47 @@ If a required value (CPU model, core counts or total RAM) is unavailable, the
 agent refuses to start rather than inventing a value. The error names the
 missing fields.
 
+## Live resource monitoring
+
+After registration, the agent takes one sample per heartbeat and sends it in the
+optional heartbeat body:
+
+| Metric field | Meaning |
+|---|---|
+| `cpu_percent` | CPU utilization since the previous sample |
+| `memory_percent` | Physical RAM utilization at sample time |
+| `memory_used_mb` | Physical RAM in use, in MB |
+| `gpu_utilization_percent` | First NVIDIA GPU compute utilization |
+| `vram_percent` | First GPU VRAM utilization |
+| `vram_used_mb` | First GPU VRAM in use, in MB |
+| `sampled_at` | UTC timestamp of the sample |
+
+Every value is optional. `null` means "not measured", not zero. A machine
+without an NVIDIA GPU therefore reports no GPU values instead of failing.
+
+The agent also declares these self-imposed limits at registration:
+
+| Limit | Default | Compared with |
+|---|---:|---|
+| `max_cpu_percent` | 90 | `cpu_percent` |
+| `max_memory_percent` | 90 | `memory_percent` |
+| `max_gpu_percent` | 90 | `gpu_utilization_percent` |
+| `max_vram_percent` | 90 | `vram_percent` |
+
+The Coordinator compares each new sample with the limits and sets
+`accepting_tasks` to `false` when a measured value exceeds its limit. A missing
+measurement is ignored, so a CPU-only machine is not excluded by GPU limits. The
+flag is advisory: no task scheduler consumes it yet.
+
+The constructor primes `psutil.cpu_percent(interval=None)` so the first
+heartbeat covers the time between startup and registration instead of reporting
+an artificial zero.
+
+Sampling is fault-isolated. If CPU, memory or GPU data cannot be read, only that
+measurement becomes `null`. If the sampler raises unexpectedly, the heartbeat is
+still sent without metrics; the agent does not stop. Use `--no-monitor` to skip
+sampling entirely.
+
 ## Failure behavior
 
 | Event | Agent behavior |
@@ -160,6 +211,8 @@ missing fields.
 | Heartbeat returns 404 | The Coordinator lost its in-memory state; the agent re-registers immediately |
 | Heartbeat returns another 4xx | Logs the rejection and exits with status 1 |
 | Heartbeat fails with a network error or 5xx | Logs a warning and retries on the next interval |
+| A CPU, RAM or GPU measurement fails | Stores `null` for that value; other measurements and the heartbeat continue |
+| The sampler raises unexpectedly | Sends the heartbeat without metrics and logs a warning |
 | Ctrl+C (`SIGINT`) | Stops cleanly between heartbeats |
 | `SIGTERM` on POSIX | Stops cleanly between heartbeats |
 
@@ -182,7 +235,9 @@ changed.
 2026-12-04 20:44:20,604 INFO opencompute.agent.runner: Sending heartbeats every 5.0s
 ```
 
-`DEBUG` additionally logs every accepted heartbeat.
+`DEBUG` additionally logs every accepted heartbeat, including
+`accepting_tasks`. Add `--no-monitor` if you only want connectivity testing
+without sampling hardware.
 
 ## Verify from PowerShell
 
@@ -190,22 +245,30 @@ While the agent is running, in a third window:
 
 ```powershell
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/workers/pc1" |
-    Select-Object worker_id, simulated, status, hardware
+    Select-Object worker_id, simulated, status, accepting_tasks, metrics
 
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/workers?status=online" |
-    Format-Table worker_id, simulated, status
+    Format-Table worker_id, simulated, status, accepting_tasks
 ```
+
+`metrics` shows the most recent sample, for example `cpu_percent`,
+`memory_percent`, `gpu_utilization_percent`, `vram_percent` and `sampled_at`.
+To watch `accepting_tasks` flip, start the agent with a low threshold such as
+`--max-cpu-percent 5` and put some load on the CPU.
 
 Stop the agent and wait longer than the Coordinator timeout; the same worker
 should become `offline`. Restart the agent and it should return to `online`.
 
 ## Limitations
 
-- **No resource monitoring.** Hardware is detected once; CPU/RAM/GPU
-  utilization is not re-read. Phase 3.3 adds this.
-- **One GPU in the registration contract.** Only the first GPU is sent.
+- **Resource limits are advisory.** The Coordinator reports `accepting_tasks`
+  but nothing schedules or throttles work yet.
+- **One GPU in the registration and metrics contract.** Only the first detected
+  GPU is described and sampled.
 - **No hardware updates for an existing worker ID.** The Coordinator has no
-  update endpoint yet.
+  update endpoint yet; limits and hardware are fixed at registration.
+- **Sampling is best-effort.** A failed measurement becomes `null`, and the
+  previous sample stays visible until a newer heartbeat arrives.
 - **In-memory Coordinator.** Restarting the Coordinator forgets workers; the
   agent recovers by re-registering after a heartbeat 404.
 - **No authentication or TLS.** Keep both processes on localhost or a trusted
