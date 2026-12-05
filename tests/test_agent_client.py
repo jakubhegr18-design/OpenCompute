@@ -18,9 +18,12 @@ from opencompute.agent.client import (
 from opencompute.agent.config import AgentSettings
 from opencompute.agent.mapping import build_registration
 from opencompute.coordinator.models import WorkerMetrics, WorkerRegistration
+from opencompute.coordinator.security import TokenType, create_token
 from opencompute.hardware.models import CpuInfo, HardwareInfo, MemoryInfo
 
 NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+ENROLLMENT_TOKEN = create_token(TokenType.ENROLLMENT)
+WORKER_TOKEN = create_token(TokenType.WORKER)
 
 
 def worker_payload() -> dict[str, Any]:
@@ -58,32 +61,40 @@ def make_client(
     handler: Any,
 ) -> tuple[CoordinatorClient, httpx.Client]:
     http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = CoordinatorClient("https://coordinator:8000", http_client=http_client)
+    client.set_worker_credential(WORKER_TOKEN)
     return (
-        CoordinatorClient("http://coordinator:8000", http_client=http_client),
+        client,
         http_client,
     )
 
 
-def test_register_posts_the_registration() -> None:
+def test_enroll_posts_registration_with_one_time_token() -> None:
     seen: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["method"] = request.method
         seen["path"] = request.url.path
         seen["body"] = json.loads(request.content)
-        return httpx.Response(201, json=worker_payload())
+        seen["authorization"] = request.headers.get("authorization")
+        return httpx.Response(
+            201,
+            json={**worker_payload(), "worker_credential": WORKER_TOKEN},
+        )
 
     client, http_client = make_client(handler)
     try:
-        worker = client.register(make_registration())
+        worker, credential = client.enroll(make_registration(), ENROLLMENT_TOKEN)
     finally:
         http_client.close()
 
     assert seen["method"] == "POST"
     assert seen["path"] == "/api/v1/workers"
     assert seen["body"]["worker_id"] == "test-worker"
+    assert seen["authorization"] == f"Bearer {ENROLLMENT_TOKEN}"
     assert worker.worker_id == "test-worker"
     assert worker.status.value == "online"
+    assert credential == WORKER_TOKEN
 
 
 def test_heartbeat_posts_to_the_worker_path() -> None:
@@ -92,9 +103,11 @@ def test_heartbeat_posts_to_the_worker_path() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["method"] = request.method
         seen["path"] = request.url.path
+        seen["authorization"] = request.headers.get("authorization")
         return httpx.Response(200, json=worker_payload())
 
     client, http_client = make_client(handler)
+    client.set_worker_credential(WORKER_TOKEN)
     try:
         worker = client.heartbeat("test-worker")
     finally:
@@ -102,6 +115,7 @@ def test_heartbeat_posts_to_the_worker_path() -> None:
 
     assert seen["method"] == "POST"
     assert seen["path"] == "/api/v1/workers/test-worker/heartbeat"
+    assert seen["authorization"] == f"Bearer {WORKER_TOKEN}"
     assert worker.worker_id == "test-worker"
 
 
@@ -113,6 +127,7 @@ def test_heartbeat_sends_metrics_as_the_body() -> None:
         return httpx.Response(200, json=worker_payload())
 
     client, http_client = make_client(handler)
+    client.set_worker_credential(WORKER_TOKEN)
     metrics = WorkerMetrics(
         cpu_percent=42.5,
         memory_percent=61.2,
@@ -148,6 +163,7 @@ def test_heartbeat_without_metrics_sends_no_body() -> None:
         return httpx.Response(200, json=worker_payload())
 
     client, http_client = make_client(handler)
+    client.set_worker_credential(WORKER_TOKEN)
     try:
         client.heartbeat("test-worker")
     finally:
@@ -163,7 +179,7 @@ def test_conflict_raises_response_error() -> None:
     client, http_client = make_client(handler)
     try:
         with pytest.raises(CoordinatorResponseError) as exc_info:
-            client.register(make_registration())
+            client.enroll(make_registration(), ENROLLMENT_TOKEN)
     finally:
         http_client.close()
 
@@ -198,6 +214,24 @@ def test_server_error_raises_response_error() -> None:
 
     assert exc_info.value.status_code == 500
     assert "internal error" in exc_info.value.detail
+
+
+def test_rate_limit_retry_after_is_parsed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"detail": "rate limited"},
+            headers={"Retry-After": "3"},
+        )
+
+    client, http_client = make_client(handler)
+    try:
+        with pytest.raises(CoordinatorResponseError) as exc_info:
+            client.heartbeat("test-worker")
+    finally:
+        http_client.close()
+
+    assert exc_info.value.retry_after_seconds == 3
 
 
 def test_network_failure_raises_unavailable() -> None:
@@ -237,5 +271,5 @@ def test_unexpected_worker_shape_raises_protocol_error() -> None:
 
 
 def test_context_manager_closes_owned_client() -> None:
-    with CoordinatorClient("http://coordinator:8000") as client:
+    with CoordinatorClient("https://coordinator:8000") as client:
         assert client._owns_client is True

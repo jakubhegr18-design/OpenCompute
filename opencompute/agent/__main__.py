@@ -37,6 +37,14 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--coordinator-url",
         help="Coordinator base URL (default: http://127.0.0.1:8000)",
     )
+    parser.add_argument(
+        "--ca-bundle",
+        help="Private CA bundle for verifying an HTTPS Coordinator",
+    )
+    parser.add_argument(
+        "--credential-file",
+        help="Worker credential path (default: private per-user state directory)",
+    )
     parser.add_argument("--worker-id", help="Unique worker ID")
     parser.add_argument("--display-name", help="Human-readable worker name")
     parser.add_argument(
@@ -94,6 +102,10 @@ def _build_settings(args: argparse.Namespace) -> AgentSettings:
     overrides: dict[str, object] = {}
     if args.coordinator_url is not None:
         overrides["coordinator_url"] = args.coordinator_url
+    if args.ca_bundle is not None:
+        overrides["ca_bundle"] = args.ca_bundle
+    if args.credential_file is not None:
+        overrides["credential_path"] = args.credential_file
     if args.worker_id is not None:
         overrides["worker_id"] = args.worker_id
     if args.display_name is not None:
@@ -158,6 +170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with CoordinatorClient(
             settings.coordinator_url,
             timeout_seconds=settings.request_timeout_seconds,
+            ca_bundle=settings.ca_bundle,
         ) as client:
             agent = WorkerAgent(client, settings)
             success = agent.run(stop_event, register_only=args.once)

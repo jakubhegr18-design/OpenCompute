@@ -1,26 +1,22 @@
-"""Worker Agent lifecycle: register once, then send heartbeats.
+"""Worker Agent lifecycle: enroll once, then send heartbeats.
 
 The agent detects hardware once, registers with the Coordinator and keeps the
 registration alive with heartbeats. Each heartbeat carries a live resource
 sample so the Coordinator can see current CPU, RAM and GPU usage. The agent
 does not execute tasks or run inference.
 
-Failure policy:
-
-- Registration 409 Conflict stops the agent. The ID belongs to another worker,
-  and heartbeating it would make that worker look alive under an identity this
-  agent does not own.
-- Registration 4xx errors are permanent and stop the agent.
-- Network errors and 5xx responses are retried.
-- A heartbeat 404 means the Coordinator lost its in-memory state; the agent
-  re-registers immediately.
+Failure policy: enrollment is never replayed automatically because its outcome
+may be uncertain. Heartbeat authentication failures stop for administrator
+recovery; rate limits and transient errors use bounded backoff.
 """
 
 from __future__ import annotations
 
 import logging
+import random
 import threading
 from collections.abc import Callable
+from getpass import getpass
 
 from ..coordinator.models import WorkerMetrics, WorkerRegistration
 from ..hardware import detect_hardware
@@ -31,6 +27,11 @@ from .client import (
     CoordinatorResponseError,
 )
 from .config import AgentSettings
+from .credential_store import (
+    CredentialFileError,
+    WorkerCredentialStore,
+    default_credential_path,
+)
 from .mapping import HardwareRegistrationError, build_registration
 from .monitoring import ResourceSampler
 
@@ -47,11 +48,19 @@ class WorkerAgent:
         *,
         detector: Callable[[], HardwareInfo] = detect_hardware,
         sampler: Callable[[], WorkerMetrics] | None = None,
+        credential_store: WorkerCredentialStore | None = None,
+        enrollment_token_provider: Callable[[], str] = lambda: getpass(
+            "One-time OpenCompute enrollment token: "
+        ),
     ) -> None:
         self._client = client
         self._settings = settings
         self._detector = detector
         self._sampler = sampler
+        self._credential_store = credential_store or WorkerCredentialStore(
+            settings.credential_path or default_credential_path(settings.worker_id)
+        )
+        self._enrollment_token_provider = enrollment_token_provider
 
     def run(
         self,
@@ -61,9 +70,8 @@ class WorkerAgent:
     ) -> bool:
         """Run the agent until ``stop_event`` is set.
 
-        Returns ``False`` only for unreadable hardware or a permanent
-        Coordinator rejection. A shutdown request (including Ctrl+C during
-        registration retries) is treated as a clean exit and returns ``True``.
+        Returns ``False`` for unreadable hardware, an enrollment failure or a
+        permanent Coordinator rejection. A shutdown request is a clean exit.
         """
         stop = stop_event or threading.Event()
 
@@ -80,13 +88,25 @@ class WorkerAgent:
             return False
 
         LOGGER.info(
-            "Registering worker '%s' with the Coordinator at %s",
+            "Starting worker '%s' with the Coordinator at %s",
             registration.worker_id,
             self._settings.coordinator_url,
         )
-        if not self._ensure_registered(registration, stop):
-            # A stop request during retries is a clean shutdown, not a failure.
-            return stop.is_set()
+        try:
+            credential = self._credential_store.load()
+        except CredentialFileError as exc:
+            LOGGER.error("Worker credential is unavailable: %s", exc)
+            return False
+
+        if credential is None:
+            if not self._enroll(registration, stop):
+                return stop.is_set()
+        else:
+            try:
+                self._client.set_worker_credential(credential)
+            except CoordinatorError as exc:
+                LOGGER.error("Worker credential is invalid: %s", exc)
+                return False
 
         if register_only:
             LOGGER.info("Registration complete; exiting because --once was used")
@@ -104,59 +124,41 @@ class WorkerAgent:
             return self._sampler
         return ResourceSampler().sample
 
-    def _ensure_registered(
+    def _enroll(
         self,
         registration: WorkerRegistration,
         stop: threading.Event,
     ) -> bool:
-        """Register, retrying transient failures until success or shutdown."""
+        """Enroll once, requiring deliberate recovery after an uncertain result."""
         worker_id = registration.worker_id
-
-        while not stop.is_set():
-            try:
-                worker = self._client.register(registration)
-            except CoordinatorResponseError as exc:
-                if exc.status_code == 409:
-                    LOGGER.error(
-                        "Worker ID '%s' is already registered with the "
-                        "Coordinator. Refusing to take over another worker's ID, "
-                        "and no heartbeats will be sent. Stop the other agent "
-                        "using this ID or choose a different --worker-id.",
-                        worker_id,
-                    )
-                    return False
-                if 400 <= exc.status_code < 500:
-                    LOGGER.error(
-                        "Coordinator rejected worker '%s': %s",
-                        worker_id,
-                        exc,
-                    )
-                    return False
-                LOGGER.warning(
-                    "Coordinator could not register worker '%s': %s; retrying in %ss",
-                    worker_id,
-                    exc,
-                    self._settings.retry_interval_seconds,
-                )
-            except CoordinatorError as exc:
-                LOGGER.warning(
-                    "Could not register worker '%s': %s; retrying in %ss",
-                    worker_id,
-                    exc,
-                    self._settings.retry_interval_seconds,
-                )
-            else:
-                LOGGER.info(
-                    "Registered worker '%s' (status=%s)",
-                    worker.worker_id,
-                    worker.status.value,
-                )
-                return True
-
-            if stop.wait(self._settings.retry_interval_seconds):
-                return False
-
-        return False
+        if stop.is_set():
+            return True
+        try:
+            enrollment_token = self._enrollment_token_provider().strip()
+            worker, credential = self._client.enroll(registration, enrollment_token)
+            self._credential_store.save(credential)
+            self._client.set_worker_credential(credential)
+        except CoordinatorResponseError as exc:
+            LOGGER.error(
+                "Enrollment for worker '%s' failed with HTTP %s; "
+                "obtain a new token or ask the administrator to recover enrollment",
+                worker_id,
+                exc.status_code,
+            )
+            return False
+        except (CoordinatorError, CredentialFileError, EOFError, OSError) as exc:
+            LOGGER.error(
+                "Enrollment for worker '%s' did not complete safely; an administrator "
+                "may need to revoke the credential and issue a new token (%s)",
+                worker_id,
+                exc,
+            )
+            return False
+        except Exception:
+            LOGGER.exception("Enrollment for worker '%s' failed", worker_id)
+            return False
+        LOGGER.info("Enrolled worker '%s'", worker.worker_id)
+        return True
 
     def _heartbeat_loop(
         self,
@@ -164,7 +166,7 @@ class WorkerAgent:
         stop: threading.Event,
         sampler: Callable[[], WorkerMetrics] | None,
     ) -> bool:
-        """Send heartbeats until stopped, re-registering after a 404.
+        """Send authenticated heartbeats until stopped or recovery is needed.
 
         Returns ``False`` if the Coordinator permanently rejects a heartbeat,
         otherwise ``True`` when the loop ends because of shutdown.
@@ -172,37 +174,75 @@ class WorkerAgent:
         worker_id = registration.worker_id
         interval = self._settings.heartbeat_interval_seconds
         LOGGER.info("Sending heartbeats every %ss", interval)
+        retry_delay = interval
+        consecutive_failures = 0
 
-        while not stop.wait(interval):
+        while not stop.wait(retry_delay):
             try:
                 worker = self._client.heartbeat(worker_id, self._sample(sampler))
+                consecutive_failures = 0
+                retry_delay = interval
                 LOGGER.debug(
                     "Heartbeat accepted (status=%s, accepting_tasks=%s)",
                     worker.status.value,
                     worker.accepting_tasks,
                 )
             except CoordinatorResponseError as exc:
-                if exc.status_code == 404:
-                    LOGGER.warning(
-                        "Coordinator no longer knows worker '%s'; re-registering",
+                if exc.status_code in {401, 404}:
+                    LOGGER.error(
+                        "Coordinator rejected worker '%s' (HTTP %s); stop and "
+                        "request administrator recovery or deliberate re-enrollment",
                         worker_id,
+                        exc.status_code,
                     )
-                    if not self._ensure_registered(registration, stop):
-                        return False
-                    continue
+                    return False
                 if 400 <= exc.status_code < 500:
+                    if exc.status_code == 429:
+                        if exc.retry_after_seconds is not None:
+                            retry_delay = exc.retry_after_seconds
+                            if retry_delay > self._settings.max_retry_delay_seconds:
+                                LOGGER.error(
+                                    "Coordinator rate limit for '%s' exceeds the configured "
+                                    "maximum wait; stopping",
+                                    worker_id,
+                                )
+                                return False
+                        else:
+                            retry_delay = self._next_retry_delay(consecutive_failures)
+                        consecutive_failures += 1
+                        if consecutive_failures > self._settings.max_retry_attempts:
+                            LOGGER.error(
+                                "Heartbeat retry limit reached for '%s'", worker_id
+                            )
+                            return False
+                        LOGGER.warning(
+                            "Heartbeat rate limited for '%s'; retrying after %.1f seconds",
+                            worker_id,
+                            retry_delay,
+                        )
+                        continue
                     LOGGER.error(
                         "Coordinator rejected the heartbeat for '%s': %s; stopping",
                         worker_id,
                         exc,
                     )
                     return False
+                consecutive_failures += 1
+                if consecutive_failures > self._settings.max_retry_attempts:
+                    LOGGER.error("Heartbeat retry limit reached for '%s'", worker_id)
+                    return False
+                retry_delay = self._next_retry_delay(consecutive_failures - 1)
                 LOGGER.warning(
                     "Heartbeat for '%s' failed: %s; will retry",
                     worker_id,
                     exc,
                 )
             except CoordinatorError as exc:
+                consecutive_failures += 1
+                if consecutive_failures > self._settings.max_retry_attempts:
+                    LOGGER.error("Heartbeat retry limit reached for '%s'", worker_id)
+                    return False
+                retry_delay = self._next_retry_delay(consecutive_failures - 1)
                 LOGGER.warning(
                     "Heartbeat for '%s' failed: %s; will retry",
                     worker_id,
@@ -211,6 +251,17 @@ class WorkerAgent:
 
         LOGGER.info("Worker agent stopped")
         return True
+
+    def _next_retry_delay(self, failure_index: int) -> float:
+        """Return capped exponential backoff with 50% jitter."""
+        base = min(
+            self._settings.retry_interval_seconds * (2**failure_index),
+            self._settings.max_retry_delay_seconds,
+        )
+        return min(
+            self._settings.max_retry_delay_seconds,
+            random.uniform(base * 0.5, base * 1.5),
+        )
 
     @staticmethod
     def _sample(

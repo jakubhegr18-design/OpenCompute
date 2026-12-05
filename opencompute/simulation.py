@@ -8,11 +8,12 @@ create virtual CPUs, GPUs, or separate resource capacity.
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
 import os
 import signal
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 from pydantic_settings import SettingsError
@@ -20,6 +21,11 @@ from pydantic_settings import SettingsError
 from . import __version__
 from .agent.client import CoordinatorClient
 from .agent.config import AgentSettings
+from .agent.credential_store import (
+    CredentialFileError,
+    WorkerCredentialStore,
+    default_credential_path,
+)
 from .agent.runner import WorkerAgent
 
 LOGGER = logging.getLogger(__name__)
@@ -57,14 +63,28 @@ def build_worker_settings(
     return settings
 
 
-def _run_worker(settings: AgentSettings, stop: threading.Event) -> bool:
+def _run_worker(
+    settings: AgentSettings,
+    stop: threading.Event,
+    enrollment_token_provider: Callable[[], str] | None = None,
+) -> bool:
     """Run one worker and close its HTTP client when it exits."""
     try:
         with CoordinatorClient(
             settings.coordinator_url,
             timeout_seconds=settings.request_timeout_seconds,
+            ca_bundle=settings.ca_bundle,
         ) as client:
-            return WorkerAgent(client, settings).run(stop)
+            return WorkerAgent(
+                client,
+                settings,
+                enrollment_token_provider=enrollment_token_provider
+                or (
+                    lambda: getpass.getpass(
+                        f"Enrollment token for {settings.worker_id}: "
+                    )
+                ),
+            ).run(stop)
     except Exception:
         LOGGER.exception("Simulated worker '%s' crashed", settings.worker_id)
         return False
@@ -73,6 +93,8 @@ def _run_worker(settings: AgentSettings, stop: threading.Event) -> bool:
 def run_simulation(
     workers: Sequence[AgentSettings],
     stop: threading.Event | None = None,
+    *,
+    enrollment_tokens: dict[str, str] | None = None,
 ) -> bool:
     """Run all agents concurrently; stop peers if any agent fails."""
     if not workers:
@@ -82,12 +104,23 @@ def run_simulation(
         raise ValueError("simulated worker IDs must be unique")
     if any(not worker.simulated for worker in workers):
         raise ValueError("all simulation workers must be marked simulated")
+    if enrollment_tokens is not None and set(enrollment_tokens) - set(ids):
+        raise ValueError("enrollment tokens contain an unknown simulated worker ID")
 
     stop_event = stop or threading.Event()
     failed = threading.Event()
 
     def run(settings: AgentSettings) -> None:
-        if not _run_worker(settings, stop_event):
+        if enrollment_tokens is None:
+            succeeded = _run_worker(settings, stop_event)
+        else:
+            token = enrollment_tokens.get(settings.worker_id)
+            succeeded = _run_worker(
+                settings,
+                stop_event,
+                (lambda: token) if token is not None else None,
+            )
+        if not succeeded:
             failed.set()
             stop_event.set()
 
@@ -139,7 +172,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def _install_signal_handlers(stop: threading.Event) -> None:
     def handle_signal(signum: int, _frame: object) -> None:
-        LOGGER.info("Received %s; stopping simulated workers", signal.Signals(signum).name)
+        LOGGER.info(
+            "Received %s; stopping simulated workers", signal.Signals(signum).name
+        )
         stop.set()
 
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -177,6 +212,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         LOGGER.error("Invalid simulation configuration: %s", exc)
         return 2
 
+    enrollment_tokens: dict[str, str] = {}
+    try:
+        for worker in workers:
+            credential_path = worker.credential_path or default_credential_path(
+                worker.worker_id
+            )
+            saved_credential = WorkerCredentialStore(credential_path).load()
+            if saved_credential is None:
+                token = getpass.getpass(
+                    f"One-time enrollment token for {worker.worker_id}: "
+                ).strip()
+                if not token:
+                    LOGGER.error(
+                        "An enrollment token is required for %s", worker.worker_id
+                    )
+                    return 2
+                enrollment_tokens[worker.worker_id] = token
+    except (CredentialFileError, EOFError, OSError) as exc:
+        LOGGER.error("Could not load simulated worker credentials: %s", exc)
+        return 2
+
     stop = threading.Event()
     _install_signal_handlers(stop)
     LOGGER.info(
@@ -185,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(workers),
     )
     try:
-        success = run_simulation(workers, stop)
+        success = run_simulation(workers, stop, enrollment_tokens=enrollment_tokens)
     except KeyboardInterrupt:
         stop.set()
         return 0

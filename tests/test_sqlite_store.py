@@ -14,16 +14,18 @@ import pytest
 
 from opencompute.coordinator.models import (
     HardwareInfo,
+    Worker,
     WorkerMetrics,
     WorkerRegistration,
     WorkerStatus,
 )
+from opencompute.coordinator.security import TokenType, create_token, hash_token
 from opencompute.coordinator.process_lock import (
     CoordinatorAlreadyRunningError,
     CoordinatorProcessLock,
 )
 from opencompute.coordinator.sqlite_store import SQLiteWorkerStore
-from opencompute.coordinator.store import DuplicateWorkerError
+from opencompute.coordinator.store import DuplicateWorkerError, WorkerCapacityError
 import opencompute.coordinator.sqlite_store as sqlite_store_module
 
 
@@ -103,6 +105,19 @@ def test_duplicate_registration_and_missing_worker_behavior(tmp_path: Path) -> N
     store.close()
 
 
+def test_maximum_worker_count_is_enforced_atomically(tmp_path: Path) -> None:
+    store = SQLiteWorkerStore(tmp_path / "coordinator.sqlite3", max_workers=1)
+    store.initialize()
+    from opencompute.coordinator.registry import WorkerRegistry
+
+    registry = WorkerRegistry(store)
+    registry.register(make_registration("worker-a"))
+    with pytest.raises(WorkerCapacityError):
+        registry.register(make_registration("worker-b"))
+    assert [worker.worker_id for worker in store.list()] == ["worker-a"]
+    store.close()
+
+
 def test_stale_query_uses_canonical_utc_and_exact_cutoff(tmp_path: Path) -> None:
     path = tmp_path / "coordinator.sqlite3"
     store = SQLiteWorkerStore(path)
@@ -175,8 +190,105 @@ def test_migration_version_is_applied_once(tmp_path: Path) -> None:
             versions = connection.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
-        assert [row[0] for row in versions] == [1]
+        assert [row[0] for row in versions] == [1, 2]
         store.close()
+
+
+def test_credentials_enrollment_and_revocation_persist_as_hashes(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "coordinator.sqlite3"
+    store = SQLiteWorkerStore(path)
+    store.initialize()
+    now = datetime.now(timezone.utc)
+    admin = create_token(TokenType.ADMIN)
+    assert store.create_admin_credential(hash_token(admin), now)
+    assert not store.create_admin_credential(
+        hash_token(create_token(TokenType.ADMIN)), now
+    )
+    assert store.authenticate_admin(hash_token(admin))
+
+    enrollment = create_token(TokenType.ENROLLMENT)
+    registration = make_registration("secured-worker")
+    worker = Worker(
+        **registration.model_dump(),
+        status=WorkerStatus.ONLINE,
+        registered_at=now,
+        last_seen_at=now,
+    )
+    store.create_enrollment_token(
+        hash_token(enrollment), registration.worker_id, now, now + timedelta(minutes=15)
+    )
+    credential = create_token(TokenType.WORKER)
+    assert (
+        store.consume_enrollment_token(
+            hash_token(enrollment), worker, hash_token(credential), now
+        )
+        is None
+    )
+    assert store.authenticate_worker(hash_token(credential)) == "secured-worker"
+    assert (
+        store.consume_enrollment_token(
+            hash_token(enrollment),
+            worker,
+            hash_token(create_token(TokenType.WORKER)),
+            now,
+        )
+        == "invalid"
+    )
+
+    with store._connection() as connection:
+        saved = connection.execute(
+            "SELECT credential_hash FROM worker_credentials"
+        ).fetchone()[0]
+        saved_enrollment = connection.execute(
+            "SELECT token_hash FROM enrollment_tokens"
+        ).fetchone()[0]
+        saved_admin = connection.execute(
+            "SELECT credential_hash FROM admin_credentials"
+        ).fetchone()[0]
+    assert saved == hash_token(credential)
+    assert saved_enrollment == hash_token(enrollment)
+    assert saved_admin == hash_token(admin)
+    assert credential not in {saved, saved_enrollment, saved_admin}
+    assert store.revoke_worker_credential("secured-worker", now + timedelta(seconds=1))
+    assert store.authenticate_worker(hash_token(credential)) is None
+    assert make_worker(store, "secured-worker").status is WorkerStatus.OFFLINE
+    store.close()
+
+
+def test_concurrent_enrollment_consumes_a_token_once(tmp_path: Path) -> None:
+    path = tmp_path / "coordinator.sqlite3"
+    store = SQLiteWorkerStore(path)
+    store.initialize()
+    now = datetime.now(timezone.utc)
+    registration = make_registration("concurrent-worker")
+    worker = Worker(
+        **registration.model_dump(),
+        status=WorkerStatus.ONLINE,
+        registered_at=now,
+        last_seen_at=now,
+    )
+    enrollment = create_token(TokenType.ENROLLMENT)
+    store.create_enrollment_token(
+        hash_token(enrollment), registration.worker_id, now, now + timedelta(minutes=15)
+    )
+    credentials = [
+        create_token(TokenType.WORKER),
+        create_token(TokenType.WORKER),
+    ]
+
+    def consume(token: str) -> str | None:
+        return store.consume_enrollment_token(
+            hash_token(enrollment), worker, hash_token(token), now
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(consume, credentials))
+    assert results.count(None) == 1
+    assert results.count("invalid") == 1
+    assert len(store.list()) == 1
+    store.close()
 
 
 def test_busy_timeout_is_bounded_and_write_rolls_back(tmp_path: Path) -> None:
@@ -206,7 +318,9 @@ def test_unknown_future_schema_fails_closed(tmp_path: Path) -> None:
     path = tmp_path / "coordinator.sqlite3"
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+    connection.execute(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
     connection.execute("INSERT INTO schema_migrations VALUES (999, 'future')")
     connection.commit()
     connection.close()

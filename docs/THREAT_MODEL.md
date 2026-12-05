@@ -2,24 +2,22 @@
 
 ## Status and scope
 
-This threat model describes the current code through **Phase 2B.1 SQLite
-worker persistence**, plus the existing Worker Agent and hardware detection.
-SQLite worker records are implemented; the security architecture's credential,
-enrollment, TLS, authorization, audit and restore controls remain unimplemented.
-This is a living document and will change as the project grows.
+This threat model describes the current code through **Phase 6 security
+foundation work**, including SQLite persistence, role-separated authentication,
+enrollment, revocation, request guards, rate limits, audit records, the Worker
+Agent and advisory routing. It is a living document and will change as the
+project grows.
 
 The proposed security architecture is documented in
 [`docs/SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md). It is a design
 document, not an implemented control set.
 
-The architecture was revised after a read-only review to resolve contradictions
-and define the first implementation. The revision specifies distinct worker,
-admin and enrollment token types; one authentication dispatcher; admin-only
-worker reads; generic `401` handling; no automatic worker credential expiry;
-atomic single-use enrollment; SQLite transactions and migrations; backup/restore
-as a security event; bounded audit logging; platform-specific credential-file
-protection; explicit `httpx` hardening; and a breaking migration away from
-anonymous registration. **None of these controls is implemented today.**
+Current code implements role-separated worker, admin and enrollment tokens;
+single-use enrollment; admin-only worker reads; revocation; SQLite migrations
+and transactions; protected credential-file handling; explicit `httpx` trust
+settings; a Host allowlist; loopback-only plaintext HTTP; a request body cap;
+rate limits; a worker quota; and bounded audit records. Backup/restore response,
+server and deployment hardening, and independent security review remain open.
 
 - **Scope:** the Coordinator HTTP API, the Worker Agent, hardware detection,
   resource sampling and the repository/tooling around them.
@@ -44,30 +42,24 @@ OpenCompute is **not secure today**. This document separates:
 
 - The Coordinator is a FastAPI application that stores workers in SQLite with a
   versioned schema, a single-process lock and WAL mode.
-- Workers register over HTTP, send periodic heartbeats, and may optionally send
-  CPU, RAM and first-GPU utilization samples.
-- The Worker Agent runs in the foreground, detects hardware once, registers,
-  and sends heartbeats.
-- Resource limits are **advisory**: the Coordinator computes `accepting_tasks`,
-  but nothing schedules or throttles tasks.
-- **There is no task execution, no inference, no sandbox and no file-transfer
-  feature.** This is the most important current safety property.
-- There is **no authentication, authorization, encryption or audit log**.
-- There is **no enrollment process and no worker credential**. A worker ID is an
-  identifier, not a secret.
-- There is **no token-type model**. Worker, admin and enrollment credentials do
-  not exist, so there is nothing to keep separate.
-- There are **no admin-only read endpoints**; listing and detail routes are
-  public.
-- Worker records persist across restart, but there is **no worker credential or
-  authenticated identity**. Workers are marked offline at startup and the
-  current unauthenticated heartbeat can bring them online again.
-- There is **no credential file on the Agent**, no backup/restore security
-  policy, and no migration path away from anonymous registration.
-- There is **no rate limiting, request body size limit, or Host-header
-  allowlist**.
-- The API is intended to run on `127.0.0.1` only. That is a documented default,
-  not something the application enforces.
+- Workers enroll with a single-use token, store a scoped credential and send
+  authenticated heartbeats over loopback HTTP or verified HTTPS.
+- The Worker Agent runs in the foreground, detects hardware once, enrolls,
+  stores its credential and sends heartbeats.
+- Resource limits and worker recommendations are **advisory**. Hardware, tags
+  and metrics remain self-reported and may be false.
+- **There is no task execution, inference, sandbox or file-transfer feature.**
+- Authentication, scoped enrollment credentials, revocation, request guards,
+  rate limits and audit events exist in the current development branch.
+- The Agent saves credentials in a per-user protected file. A compromised local
+  account can still use that credential.
+- Plain HTTP is restricted to literal loopback peers and Host values; remote
+  requests require HTTPS. Certificate provisioning and server deployment remain
+  operator responsibilities.
+- Request rate limits reset on process restart. Server header limits and
+  slow-connection protections are not configured by the application.
+- These controls are not a security review or proof of safe untrusted-network
+  deployment. Loopback remains the supported development setup.
 
 ## Assets to protect
 
@@ -85,19 +77,20 @@ OpenCompute is **not secure today**. This document separates:
 
 ## Trust boundaries
 
-1. **User / browser → Coordinator.** Currently no authentication. Anything that
-   can reach the port can call every endpoint.
-2. **Coordinator → Worker Agent.** Currently no authentication and no transport
-   encryption. The agent sends registration data and metrics to whatever URL it
-   is configured with.
+1. **User / browser → Coordinator.** Sensitive endpoints require role-based
+   bearer authentication. Host and request guards reject malformed or
+   disallowed traffic.
+2. **Coordinator → Worker Agent.** Worker bearer credentials authenticate
+   heartbeats; the Agent verifies HTTPS for non-loopback URLs. A stolen bearer
+   can still be replayed until revoked.
 3. **Worker Agent → local OS and subprocesses.** The agent runs with the
    invoking user's privileges and calls `nvidia-smi` via `PATH`.
 4. **Worker Agent → future task/inference sandbox.** Does not exist yet. It must
    be an isolation boundary before any task execution is added.
 5. **Task submitter → Coordinator → Worker.** Does not exist yet. It will need
    identity, authorization and abuse controls.
-6. **Administrator → configuration and secrets.** No secret storage design
-   exists yet.
+6. **Administrator → configuration and secrets.** The offline bootstrap prints
+   the admin token once; operators must store it securely and protect TLS keys.
 
 ## Potential attackers
 
@@ -112,20 +105,22 @@ OpenCompute is **not secure today**. This document separates:
 
 ## Existing protections (implemented)
 
-These are real, current protections. None of them authenticate a caller.
+These are real current protections. Authentication and transport controls are
+listed alongside their limits.
 
 | Protection | Where | Limitation |
 |---|---|---|
 | Strict request validation | Pydantic models with `extra="forbid"`, bounded fields | Does not prove who sent the request |
 | Worker ID format restriction | `WORKER_ID_PATTERN` | Prevents path/log injection, not impersonation |
-| Duplicate ID rejection | `409 Conflict` on registration | Prevents silent overwrite; enables ID squatting |
-| Agent stops on `409` | Worker Agent startup | Prevents accidental takeover, not intentional impersonation |
+| Duplicate ID rejection | `409 Conflict` on enrollment | Prevents silent overwrite; admin-issued identity-bound token is required |
+| Agent stops on `409` | Worker Agent enrollment | Avoids silently taking over an active worker ID |
 | Stable hashed default worker ID | `machine_id.py` | Better privacy than hostname/MAC, but not a secret |
 | Read-only hardware detection | `opencompute/hardware` | Self-reported data can still be false |
 | Fault-isolated sampling | `ResourceSampler` | Failed reads become `null`; values are unverified |
-| Request timeouts and typed errors | Agent HTTP client | No authentication, no certificate pinning |
-| SQLite worker store with a process lock | Coordinator | Protects worker persistence; has no authentication or audit trail |
-| Localhost documentation | README and docs | Not enforced by application code |
+| Request timeout, typed errors and TLS verification | Agent HTTP client | Certificate trust depends on the configured system trust or CA bundle |
+| SQLite store with process lock and security tables | Coordinator | Single-process only; not a tamper-proof audit store |
+| Host allowlist and loopback HTTP restriction | Coordinator request guard | Do not replace server TLS, authentication or deployment review |
+| Local development API docs | FastAPI configuration | Disabled by default; opt-in is not for deployment |
 | Secret file exclusions | `.gitignore` | No automated secret scanning is bundled |
 | Dependency pinning | `requirements.txt`, `requirements.lock.txt` | No hash pinning; CVE scanning is CI-only (Phase 3.4) |
 | No task execution or remote command surface | Entire project | Keeps current impact low; does not fix identity or availability |
@@ -140,22 +135,22 @@ malicious local processes or DNS rebinding.
 
 | # | Scenario | Status | Impact | Existing protection | Missing protection | Priority |
 |---|---|---|---|---|---|---|
-| 1 | **Unauthorised worker registration.** Anyone reachable posts a new worker to `/api/v1/workers`. | Current vulnerability | Registry pollution, misleading future routing, resource waste | Schema validation, duplicate check | Authentication, authorization, quotas, rate limits | **Critical if exposed; High on localhost** |
-| 2 | **Unauthorised heartbeats.** An attacker posts to `/api/v1/workers/{id}/heartbeat`. | Current vulnerability | Keeps a dead worker "online", injects false metrics, flips `accepting_tasks` | None | Per-worker authentication, replay protection | **Critical if exposed** |
-| 3 | **Worker identity squatting.** An attacker registers a legitimate worker ID first. | Current vulnerability | The real agent exits on `409`; denial of service | Agent stops safely on conflict | Authenticated identity binding, ownership proof | **High** |
-| 4 | **Untrusted Coordinator.** The agent is pointed at a malicious URL. | Current vulnerability | Hardware and utilization data disclosed; future task injection | Operator chooses the URL; no redirects by default | Coordinator identity pinning, TLS, mutual authentication | **High** |
-| 5 | **Worker data disclosure.** Anyone reachable lists workers and reads hardware/metrics. | Current vulnerability | Exposure of machine details and usage patterns | None beyond reachability | Authentication, field minimization, access control | **High if exposed** |
-| 6 | **Registry exhaustion.** An attacker registers unlimited fake workers. | Current vulnerability | Coordinator memory exhaustion and denial of service | Per-field size limits only | Max worker count, rate limits, retention policy | **High** |
+| 1 | **Unauthorized worker enrollment.** An attacker attempts enrollment without a valid token. | Mitigated by single-use token; token theft remains possible | Registry pollution and misleading routing | Admin-issued token, worker-ID binding, quota and limits | Secure token delivery and operator process | **High if token exposure occurs** |
+| 2 | **Unauthorized heartbeats.** An attacker tries to alter another worker's state. | Mitigated by scoped worker credential; stolen token can be replayed | False online status and metrics | Per-worker credential and revocation | Replay protection and secure endpoint storage | **High if a token is stolen** |
+| 3 | **Worker identity squatting.** An attacker tries to claim a legitimate worker ID. | Mitigated by worker-ID-bound enrollment token | Enrollment denial of service | Deliberate admin issuance, token binding, active credential check | Secure handling of enrollment tokens | **High if admin token is compromised** |
+| 4 | **Untrusted Coordinator.** The Agent is pointed at a malicious URL. | Plain HTTP remote URLs rejected; HTTPS certificate verification enabled | Hardware and utilization data disclosed; future task injection | TLS verification, optional CA bundle, no environment proxy trust or redirects | Independent CA/pinning and deployment review | **High** |
+| 5 | **Worker data disclosure.** An unauthenticated caller tries to list workers. | Mitigated by admin authorization | Exposure of machine details and usage patterns | Admin-only list, detail and routing operations | Protect the admin credential and endpoint | **High if admin token is stolen** |
+| 6 | **Registry exhaustion.** An attacker floods enrollment attempts. | Bounded by request rate limits and 1,000-worker quota | Coordinator resource exhaustion | 1 MiB body cap, per-IP and per-credential sliding windows | Server header/connection limits and load testing | **Medium** |
 | 7 | **Malicious future workloads.** A task executes arbitrary code on a worker. | **Future architectural risk** (no tasks yet) | Remote code execution, data theft, lateral movement | Task execution does not exist | Strict task schema, local policy check, sandbox | **Critical before tasks** |
 | 8 | **Resource exhaustion.** A task consumes all CPU/RAM/GPU or disk. | **Future architectural risk** (no tasks yet); current limits are advisory | Host freeze, data loss, owner disruption | Live sampling and advisory `accepting_tasks` | Local enforcement, quotas, timeouts, watchdogs | **Critical before tasks** |
 | 9 | **Prompt and model-data exposure.** Prompts or outputs leak via logs, storage or another tenant. | **Future architectural risk** (no inference yet) | Privacy breach, IP leakage | None; not collected today | No prompt logging by default, encryption, retention limits, tenant isolation | **High before inference** |
 | 10 | **Compromised worker attempts lateral movement.** A worker is used as a pivot. | **Future architectural risk** (no tasks yet) | Access to other machines and data | No task execution currently | Network isolation, least privilege, sandbox, egress control | **Critical before tasks** |
-| 11 | **DNS rebinding against localhost.** A malicious web page reaches the local Coordinator. | Current vulnerability | API actions from a browser origin | CORS is not enabled (partial accidental protection) | Host-header allowlist, authentication, CSRF design | **High on localhost** |
-| 12 | **Oversized request body.** Large JSON bodies exhaust memory/CPU. | Current vulnerability | Denial of service | Field-level Pydantic bounds | Application/proxy body-size limit, rate limiting | **Medium** |
+| 11 | **DNS rebinding against localhost.** A malicious web page reaches the local Coordinator. | Reduced by exact Host allowlist and loopback peer checks | Browser-origin API actions | Host allowlist and bearer authorization | Browser-origin/CSRF review | **Medium on localhost** |
+| 12 | **Oversized request body.** Large JSON bodies exhaust memory/CPU. | Mitigated by 1 MiB pre-parse cap | Denial of service | Bounded body buffering | Server header and slow-connection limits | **Low to Medium** |
 | 13 | **PATH hijack of `nvidia-smi`.** A local attacker replaces the binary. | Current vulnerability | Code execution as the agent user | Fixed argument list, no shell, timeout | Absolute path, least privilege, NVML | **Medium** |
-| 14 | **Proxy/CA environment interception.** `httpx` honors environment proxy and CA settings. | Current vulnerability | Traffic redirection or false trust | Default TLS verification when HTTPS is used | `trust_env=False` where appropriate, pinned CA/key | **Medium** |
+| 14 | **Proxy/CA environment interception.** Environment variables change Agent routing or trust. | Mitigated in the Agent client | Traffic redirection or false trust | `trust_env=False`, redirects disabled, certificate verification enabled | Optional dedicated CA deployment and review | **Medium** |
 | 15 | **Dependency compromise.** A pinned package is malicious or vulnerable. | Current vulnerability | Supply-chain compromise | Version pinning; CI `pip-audit` added in Phase 3.4 | SBOM, dependency review process, hash pinning | **High** |
-| 16 | **No audit or revocation.** A compromised worker cannot be cleanly removed. | Current architectural weakness | Cannot detect or contain an incident | Basic application logs only | Audit log, revocation, incident response | **High before network** |
+| 16 | **Credential misuse and response gaps.** A stolen token is used before revocation. | Partly mitigated | False heartbeats or unauthorized admin actions | Revocation and bounded audit log | Faster detection, external audit protection and incident runbook | **High** |
 
 ### Realistic examples
 
@@ -180,7 +175,8 @@ dangerous only when task execution is added.
 
 ### Revision decisions reflected in the architecture
 
-These are approved design decisions, not implemented controls:
+Current implementation state follows. Details and acceptance conditions are in
+the security architecture; the current branch has not had an independent audit:
 
 - **Three token types.** Worker, admin and enrollment tokens have distinct
   prefixes and separate storage. One authentication dispatcher rejects
@@ -228,60 +224,54 @@ These are approved design decisions, not implemented controls:
   configuration; redirects disabled; no `verify=False`.
 - **Migration.** A deliberate breaking change with no anonymous fallback.
   Existing agents must be upgraded and enrolled in a coordinated sequence.
-- **Rate limits and local policy.** Rate limits and request limits are planned,
-  not implemented; provisional values require testing. GPU/VRAM enforcement is
-  platform-dependent, and future task execution must refuse work whose limits
-  cannot be enforced.
+- **Rate and request limits.** A 1 MiB request cap, per-IP/per-credential
+  sliding windows and a 1,000-worker limit are implemented. Values still need
+  load testing. Server header and slow-connection limits remain unconfigured.
+  GPU/VRAM enforcement is platform-dependent, and future task execution must
+  refuse work whose limits cannot be enforced.
 
-### Confirmed current vulnerabilities
+### Remaining current risks
 
-These are exploitable today when the Coordinator is reachable by an attacker.
-On a true single-user localhost, the likelihood is lower, but malicious local
-processes and DNS rebinding still matter.
+These are residual risks or mitigated attack paths. OpenCompute is not ready for
+untrusted or public network deployment. Malicious local processes and
+misconfigured TLS/Host settings remain relevant.
 
-1. **Open registration.** Anyone can create a worker record.
-2. **Open heartbeats.** Anyone can keep a worker online or inject false metrics.
-3. **Public listing and detail.** Anyone can read hardware, metrics, limits and
-   timestamps.
-4. **No Coordinator identity verification.** The agent accepts whatever
-   certificate/HTTP endpoint it is configured with; there is no pinning.
-5. **Plain HTTP is allowed.** Non-loopback traffic can be read or modified.
-6. **Worker ID is claimable.** It is an identifier, not a credential.
-7. **No rate limiting, body size limit, or Host-header allowlist.** Flooding,
-   memory exhaustion and DNS rebinding are easier.
-8. **Public API documentation.** `/docs`, `/redoc` and `/openapi.json` are
-   reachable by default.
+1. **Stolen enrollment or admin token.** A stolen admin token can issue worker
+   enrollment tokens and read registry data; a stolen enrollment token can
+   enroll its bound worker once.
+2. **Stolen worker credential.** A stolen bearer can replay that worker's
+   heartbeat until an administrator revokes it.
+3. **Weak server deployment.** The app requires HTTPS off loopback, but
+   certificate/key provisioning and server hardening are manual.
+4. **Request exhaustion outside application caps.** The body is capped at
+   1 MiB, but header sizes, connection counts and slow clients need server-level
+   limits.
+5. **Incomplete backup/restore runbook.** Restoring an old database can restore
+   old active credentials unless the operator follows a revocation procedure.
 
 ### Current architectural weaknesses
 
 These are not directly exploitable by themselves, but they block safe growth.
 
-- **No ownership model.** There is no concept of a worker owner or an
-  administrator role.
-- **No revocation.** A compromised worker cannot be cleanly removed.
+- **One admin identity.** The single administrator credential has no named-user
+  attribution or fine-grained permissions.
 - **Advisory limits only.** The Coordinator records `accepting_tasks`, but
   nothing enforces CPU, RAM, GPU or time limits.
-- **No credentials or ownership model.** Worker records persist, but a worker ID
-  is not proof of identity and the API remains unauthenticated.
-- **`httpx` trusts environment settings by default.** Proxy and CA environment
-  variables can change where traffic goes or what is trusted.
+- **Hardware remains self-reported.** Credentials prove which worker token sent
+  data, not that its hardware or metrics are truthful.
 - **Hardware detection invokes `nvidia-smi` through `PATH`.** A local attacker
   can replace the binary.
-- **No maximum worker count.** The persistent registry can grow without bound.
-- **No admin surface.** There is no safe way to create enrollment tokens,
-  revoke workers, or inspect audit events.
-- **No authentication-failure audit trail.** Only basic application logs exist,
-  so incidents cannot be reconstructed from structured events.
-- **Heartbeat identity is unauthenticated.** Persistence prevents worker
-  records from disappearing on restart, but the current Agent can still
-  re-register after `404` without proving ownership.
+- **In-process limits reset on restart.** They are not distributed, but the
+  database lock allows only one supported Coordinator process.
+- **SQLite audit data is not tamper-proof.** A privileged host user can alter
+  the database and audit records.
 - **CORS is not enabled.** This gives accidental partial browser protection, but
   it is not a designed security control.
 
 ### Consequence: stolen worker credential
 
-A worker credential does not exist yet, so this is a **future risk** that
-becomes real when credentials are implemented.
+A worker credential is a bearer secret; anyone who obtains one can use it until
+revocation.
 
 If a worker credential is stolen:
 
@@ -289,7 +279,7 @@ If a worker credential is stolen:
   metrics, and flip `accepting_tasks`.
 - The attacker can use any worker-scoped endpoint that the credential authorizes.
 - The attacker cannot use it to authenticate as a different worker, because the
-  proposed design binds the credential to one worker ID.
+  implementation binds each credential to one worker ID.
 - The attacker cannot use it on admin-only endpoints; worker tokens are a
   distinct type and cross-role use is rejected with `401`.
 - The attacker cannot wait for automatic expiry, because v1 worker credentials do
@@ -306,8 +296,9 @@ If a worker credential is stolen:
   machine. Hashing at rest on the Coordinator does not protect the Agent's local
   copy.
 
-The current equivalent is worse: no credential is needed at all to send a
-heartbeat or register a fake worker.
+Unlike the former unauthenticated API, a caller now needs an active role-specific
+credential to register or heartbeat. Stolen bearer credentials remain replayable
+until they are revoked.
 
 ### Consequence: compromised Coordinator machine
 
@@ -352,9 +343,9 @@ the revoked credential rather than duplicating the worker. Backups must use
 SQLite's supported mechanisms and account for WAL consistency; copying only a
 live `.db` file is not sufficient.
 
-Worker data now persists across restart, but there are no credentials to revoke
-and no authenticated recovery flow. The Agent still re-registers automatically
-after a heartbeat `404` in this phase.
+Worker data and credential hashes persist across restart. The Agent stops after
+an authenticated `404` or a `401`; an administrator must deliberately recover
+the worker. No authenticated self-service recovery flow exists.
 
 ### Consequence: malicious local process
 
@@ -420,29 +411,28 @@ current vulnerabilities. They become critical as soon as tasks are added.
 
 ## Planned mitigations
 
-Everything in this table except worker-only SQLite persistence and the Phase
-3.4 CI dependency audit is **not implemented yet**. The design is documented in
-[`docs/SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md), but a design is not
-a control. These entries must not be described as current protections.
+Rows below distinguish implemented controls from remaining requirements. The
+security architecture is still a design reference and test results do not
+replace a security review.
 
 | Control | Status | Depends on |
 |---|---|---|
-| Distinct worker/admin/enrollment token types and dispatcher | Required for v1; not implemented | Credential primitives |
-| Short-lived, single-use, worker-ID-bound enrollment | Required for v1; not implemented | SQLite and credential primitives |
-| Atomic enrollment, re-enrollment and lost-response recovery | Required for v1; not implemented | SQLite transactions |
-| Per-worker opaque credentials, SHA-256 hashing and revocation | Required for v1; not implemented | Enrollment and storage |
-| Admin token bootstrap, protected storage, offline recovery and rotation | Required for v1; not implemented | Persistent storage |
-| Admin-only worker reads in v1 | Required for v1; not implemented | Admin authentication |
-| Generic `401` policy and authenticate-authorize-resolve ordering | Required for v1; not implemented | Authentication dispatcher |
-| SQLite worker schema, migrations, transactions, single-process lock and fail-closed startup | Implemented for workers in Phase 2B.1; credential/enrollment/audit schema remains | Extend storage for security v1 |
+| Distinct worker/admin/enrollment token types and dispatcher | Implemented; covered by API tests | Credential primitives |
+| Short-lived, single-use, worker-ID-bound enrollment | Implemented; concurrent consumption tested | SQLite and credential primitives |
+| Atomic enrollment and re-enrollment | Implemented; uncertain responses require deliberate recovery | SQLite transactions |
+| Per-worker opaque credentials, SHA-256 hashing and revocation | Implemented; persisted hashes tested | Enrollment and storage |
+| Admin token bootstrap and rotation | Implemented; credential is printed once by offline CLI | Persistent storage |
+| Admin-only worker reads in v1 | Implemented; role misuse tested | Admin authentication |
+| Generic `401` policy and authenticate-authorize-resolve ordering | Implemented; selected denial paths tested | Authentication dispatcher |
+| SQLite worker and security schema, migrations, transactions, process lock and fail-closed startup | Implemented and tested for current paths | Database corruption/restore scenario coverage remains |
 | Backup/restore security procedure | Required for v1; not implemented | Persistence |
-| Platform-specific credential-file permissions and atomic writes | Required for v1; not implemented | Agent storage |
-| TLS verification, SAN/hostname checks, `trust_env=False`, redirects off, TLS or OS-protected IPC on reverse-proxy backend | Required for v1; not implemented | Worker authentication and configuration |
-| Literal-loopback HTTP exception; `http://localhost` rejected | Required for v1; not implemented | Configuration validation |
-| Audit of failures and state transitions with bounded retention | Required for v1; not implemented | Authentication and storage |
-| Breaking migration away from anonymous registration | Required for v1; not implemented | Coordinator and Agent release |
-| Rate limits, body limits, maximum worker count and trusted-proxy rules | Planned; not implemented | Authentication and storage |
-| Host-header allowlist | Planned; not implemented | None |
+| Platform-specific credential-file permissions and atomic writes | Implemented and tested on the current Windows host; other OS coverage remains | Agent storage |
+| HTTPS verification, SAN/hostname checks, `trust_env=False` and redirects off | Implemented in the Agent client; server certificate provisioning is manual | Worker authentication and configuration |
+| Literal-loopback HTTP exception; `http://localhost` rejected | Implemented in Agent URL validation and Coordinator request guard | Configuration validation |
+| Audit of failures and state transitions with bounded retention | Implemented for selected security/state events; retention is row-capped | Authentication and storage |
+| Breaking migration away from anonymous registration | Implemented in current Coordinator and Agent APIs | Coordinated release and re-enrollment |
+| Rate limits, body limits and worker count | Implemented in-process; provisional values need load testing | Authentication and storage |
+| Host-header allowlist | Implemented with exact entries and no forwarded-header trust | None |
 | Local policy, pause and emergency stop | Planned; not implemented | Task design |
 | Locally enforced resource limits and overload rejection | Planned; not implemented | Task design and platform support |
 | Strict task schema, local policy and sandbox | Planned; not implemented | All of the above |

@@ -534,12 +534,16 @@ decision trail is visible.
 - **Decision:** no Ray or new runtime dependency. This simulates agent
   connections and heartbeats, not separate hardware or compute capacity.
 
-### Phase 5 — intelligent routing (planned)
+### Phase 5 — intelligent routing (completed)
 
-- **PAIR:** eligibility filtering by model/engine availability and workload.
+- **Implementation:** a read-only Coordinator recommendation filters by online
+  state, advisory availability, reported CPU/RAM/VRAM fit and required tags;
+  fresh load measurements rank candidates deterministically.
+- **PAIR:** model/engine availability is not filtered because workers do not
+  report a model or engine inventory yet.
 - **Ray:** scheduling concepts only; revisit if scale demands.
-- **Decision:** start with explicit, testable rules (VRAM fit, headroom,
-  availability) before any ML-based scheduling.
+- **Decision:** no task assignment, reservation, execution or ML scheduling.
+  Recommendations use unverified worker reports and remain advisory.
 
 ### Phase 6 — multi-computer networking (planned)
 

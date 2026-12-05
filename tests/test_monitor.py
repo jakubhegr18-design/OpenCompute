@@ -83,7 +83,9 @@ def test_app_lifespan_starts_and_stops_the_monitor() -> None:
     monitor = app.state.monitor
 
     assert monitor.is_running is False
-    with TestClient(app) as client:
+    with TestClient(
+        app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)
+    ) as client:
         assert monitor.is_running is True
         assert client.get("/health").status_code == 200
     assert monitor.is_running is False
@@ -99,7 +101,7 @@ def test_monitor_can_be_disabled() -> None:
         store=InMemoryWorkerStore(),
     )
 
-    with TestClient(app):
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)):
         assert app.state.monitor.is_running is False
 
 

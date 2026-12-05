@@ -111,3 +111,28 @@ def test_run_rejects_real_worker_settings() -> None:
     worker.simulated = False
     with pytest.raises(ValueError, match="marked simulated"):
         simulation.run_simulation([worker])
+
+
+def test_run_passes_the_matching_enrollment_token_to_each_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workers = simulation.build_worker_settings(
+        count=2,
+        worker_id_prefix="sim",
+        display_name_prefix="Sim",
+        coordinator_url="http://127.0.0.1:8000",
+        heartbeat_interval_seconds=5.0,
+    )
+    received: dict[str, str] = {}
+
+    def fake_run_worker(settings, stop: threading.Event, token_provider=None) -> bool:
+        assert token_provider is not None
+        received[settings.worker_id] = token_provider()
+        return True
+
+    monkeypatch.setattr(simulation, "_run_worker", fake_run_worker)
+    assert simulation.run_simulation(
+        workers,
+        enrollment_tokens={"sim-01": "token-a", "sim-02": "token-b"},
+    )
+    assert received == {"sim-01": "token-a", "sim-02": "token-b"}

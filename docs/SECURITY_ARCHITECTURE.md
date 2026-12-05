@@ -1,31 +1,37 @@
 # OpenCompute Security Architecture
 
-## Status: security design; partial persistence implemented
+## Status: security design; security foundation partially implemented
 
 This document is the approved design specification for OpenCompute security.
-Most controls below remain proposals. The current source implements only the
-Phase 2B.1 worker-only SQLite persistence described in section 7; it does not
-implement authentication or other security controls.
+The current development source implements role-separated credentials, atomic
+single-use enrollment, worker credential persistence and revocation, admin-only
+worker reads, verified Agent TLS settings, local Coordinator transport guards,
+request-size and rate limits, bounded audit events, SQLite persistence and
+advisory worker recommendations. This work has not been independently reviewed
+and does not establish that deployments are safe for untrusted or public
+networks. Task execution and inference remain absent.
 
 Current implementation status:
 
-- **No authentication or authorization.**
-- **No enrollment process and no worker credentials.**
-- **Worker records are stored in SQLite. No credential storage exists yet.**
-- **No TLS enforcement and no Coordinator identity verification.**
-- **No rate limiting, request body size limit, or audit log.**
+- **Authentication and enrollment exist, but operational recovery and deployment
+  guidance remain incomplete.**
+- **TLS configuration is enforced at the Agent and plain HTTP is restricted to
+  literal loopback at the Coordinator; certificate provisioning is manual.**
+- **Request controls are in-process and provisional; inbound header and slow
+  connection limits remain the responsibility of the server or deployment.**
 - **No enforced local resource limits.**
 - **No task execution, sandbox, or remote command interface.**
 
-The proposed controls are documented here so they can be reviewed and
-implemented deliberately. Do not describe them as current protections.
+Requirements not yet implemented remain design proposals. Section 13 identifies
+which controls exist in the current branch; do not infer implementation from a
+requirement alone.
 
 ### Status labels used in this document
 
 | Label | Meaning |
 |---|---|
 | **Implemented today** | Exists in the current source and has been verified. |
-| **Required for v1** | Approved requirement for the first security implementation. Not implemented. |
+| **Required for v1** | Approved requirement for the first security release; see section 13 for implementation status. |
 | **Planned** | Approved direction for a later phase. Not implemented. |
 | **Deferred / optional** | Explicitly outside v1; may be revisited later. Not implemented. |
 | **Not supported** | Deliberately excluded or forbidden. |
@@ -37,14 +43,9 @@ that it does happen. This document does not claim that any control has been
 tested. The acceptance-test checklist in section 13 is the minimum evidence
 needed before a control can be described as implemented.
 
-### Naming note
-
-Configuration names, command-line flags, endpoint paths and database column
-names used below are **illustrative proposals**, not current interfaces. Existing
-names and behaviour are used only where they already exist. Exact names will be
-finalized in the implementation phase and documented in `README.md` and
-`docs/API.md`. No proposed name in this document should be treated as a
-supported interface.
+Use `README.md` and `docs/API.md` for current configuration, command-line and
+endpoint names. Examples in this architecture document explain the design and
+may not include the full current interface.
 
 ---
 
@@ -79,12 +80,12 @@ supported interface.
 
 | Boundary | What crosses it | Current state | Proposed protection |
 |---|---|---|---|
-| **User / browser → Coordinator** | HTTP requests to the API | No authentication. Anything that can reach the port can call every endpoint. | Admin and worker credentials; Host allowlist; rate limits; body limits. |
-| **Coordinator → Worker Agent** | Heartbeats, metrics, future task descriptions | No authentication, no encryption, no pinning. | Worker bearer credentials, TLS, Coordinator identity verification, local task validation. |
+| **User / browser → Coordinator** | HTTP requests to the API | Role-based credentials, Host allowlist, request cap and in-process rate limits | Keep admin tokens private; deployment/server hardening remains |
+| **Coordinator → Worker Agent** | Heartbeats, metrics, future task descriptions | Worker bearer credentials; Agent verifies HTTPS when remote | Protect endpoint credentials; task execution is not implemented |
 | **Worker Agent → local OS and subprocesses** | Hardware reads, `nvidia-smi` calls | Runs with the invoking user's privileges; no sandbox because there is no task execution. | Local policy, least privilege, fixed subprocess arguments, future sandbox. |
-| **Administrator → configuration and secrets** | Enrollment tokens, admin tokens, TLS keys | No secret storage design exists. | Admin authentication, hashed tokens, restrictive file permissions, no logging. |
+| **Administrator → configuration and secrets** | Enrollment tokens, admin tokens, TLS keys | Admin token is hash-only in SQLite; Agent token file uses OS-protected permissions | Operator must secure TLS keys and enrollment-token delivery |
 | **Future task submitter → Coordinator → Worker** | Prompts, model inputs, outputs, files | Does not exist. | Accounts, authorization, quotas, sandbox, retention controls. |
-| **Local unprivileged user / local malware → agent files** | Credential file, logs, configuration | No credential file exists yet. | Restrictive file permissions, no secrets in logs, revocation. |
+| **Local unprivileged user / local malware → agent files** | Credential file, logs, configuration | Per-user file permissions and credential revocation | Same-user malware can still use the credential; do not log secrets |
 
 ### 1.3 Assets
 
@@ -481,9 +482,9 @@ an admin credential and must reject it for worker heartbeat operations.
 
 ### 5.2 Bootstrap
 
-**Required for v1:** an administrative command creates the first admin credential
-and prints it once. The exact command is not implemented yet and will be
-documented when it exists.
+**Implemented:** run `python -m opencompute.coordinator.security_cli
+bootstrap-admin` while the Coordinator is stopped. It creates the database if
+needed and prints the first admin credential once.
 
 - There must be no default admin password and no built-in credential in source.
 - The command must refuse to overwrite an existing active admin credential
@@ -688,14 +689,12 @@ re-enrollment replaces it.
 
 ### 7.1 Current state
 
-**Implemented today (Phase 2B.1):** worker records and metrics persist in
-SQLite. Migrations are versioned, writes are transactional, the database uses
-WAL, and one Coordinator process owns a database through an OS lock. A restart
-marks persisted online workers offline; the current unauthenticated Agent
-heartbeat can bring them online again. Worker credentials do not exist.
-
-There is no persistent credential storage today because there are no
-credentials.
+**Implemented:** worker records, metrics, credential hashes, enrollment tokens,
+admin hashes and bounded audit events persist in SQLite. Migrations are
+versioned, writes are transactional, foreign keys are enabled on every
+connection, the database uses WAL, and one Coordinator process owns a database
+through an OS lock. A restart marks persisted online workers offline; the next
+authenticated heartbeat brings a worker online again.
 
 ### 7.2 Proposed schema
 
@@ -755,9 +754,8 @@ authorization.
 2. Run a bounded integrity check.
 3. Apply pending migrations in a transaction.
 4. Load persisted workers.
-5. Mark previously online workers offline. The current persistence phase accepts
-   unauthenticated heartbeats; the future authenticated implementation must keep
-   workers offline until an authenticated heartbeat.
+5. Mark previously online workers offline. Keep them offline until an
+   authenticated heartbeat arrives.
 6. Keep unexpired, unused enrollment tokens valid.
 7. Start the offline monitor.
 
@@ -945,9 +943,10 @@ optional** and is not supported in v1.
 - A local user may be able to read files owned by the same account.
 
 Mitigations include authentication on every sensitive endpoint, a Host-header
-allowlist, restrictive credential file permissions and no secrets in logs.
-Rate limiting and body size limits are **planned** and do not exist today. CORS
-not being enabled is not a sufficient control and must not be treated as one.
+allowlist, restrictive credential file permissions, in-process rate limits and
+a pre-parse request body cap. CORS not being enabled is not a sufficient
+control and must not be treated as one. Header and slow-connection limits remain
+deployment responsibilities.
 
 ---
 
@@ -968,9 +967,14 @@ The proposed architecture must satisfy:
 
 **Implemented today:** the agent declares CPU, RAM, GPU and VRAM thresholds. The
 Coordinator computes `accepting_tasks` from the latest sample. These limits are
-**advisory**: nothing schedules, throttles, or kills work.
+**advisory**: they do not reserve capacity, throttle, or kill work.
 
-There is no task execution today, so there is no current remote command surface.
+**Phase 5 implemented today:** the Coordinator can return a read-only
+recommendation based on online state, `accepting_tasks`, reported hardware,
+fresh utilization measurements and worker supplied tags. Worker identity,
+hardware and metrics remain unauthenticated and unverified, so the result is
+advisory. This does not assign tasks, reserve capacity, or contact a Worker
+Agent. There is no task execution today, so there is no remote command surface.
 
 ### 9.3 Local policy
 
@@ -1028,38 +1032,39 @@ enforced. Reporting a limit is not the same as enforcing it.
 
 ### 10.1 Status
 
-**Planned, not implemented.** None of these controls exists today. The values
-below are provisional defaults for testing, not production commitments.
+The development branch implements a 1 MiB request body limit, bounded
+single-process sliding-window rate limits, a 1,000-worker cap, exact Host
+allowlisting, loopback-only plaintext HTTP, and audit records for rate-limit
+triggers and rejected Host/transport requests. Values remain provisional and
+are not production commitments. Header-size limits and slow-connection
+protection must be configured at the HTTP server or deployment layer.
 
 ### 10.2 Request limits
 
-Future implementation must include:
-
-- A maximum request body size, enforced before full parsing.
-- Bounded header sizes at the server or proxy.
-- A maximum registered-worker count.
-- Bounded field lengths; Pydantic validation already provides some of this.
-- Timeouts on inbound and outbound operations.
-- Server/proxy protections against slowloris-style connections.
+Implemented in the application: a 1 MiB body limit before parsing, a 1,000
+worker cap, and bounded request fields through Pydantic. The HTTP server or
+deployment must still provide bounded header sizes, inbound timeouts and
+slow-connection protection. Those deployment controls have not yet been
+validated for a supported network setup.
 
 ### 10.3 Rate limits
 
-Future implementation must include:
+The current application includes:
 
 - Per-IP limits for unauthenticated enrollment and authentication-failure
   traffic.
 - Per-credential limits for authenticated traffic.
 - Separate limits for enrollment, heartbeat and administrative endpoints.
 - `429` responses with `Retry-After`.
-- Explicit trusted-proxy rules. If behind a reverse proxy, only trust forwarded
-  client addresses from allowlisted proxy addresses; otherwise use the peer
-  address.
+- Forwarded client-address headers are ignored; limits use the direct peer
+  address. Reverse-proxy deployments are not supported until trusted-proxy
+  configuration is implemented and reviewed.
 - A maximum registered-worker count to bound registry growth.
 
-In-process token buckets are acceptable for the intended single-process
-Coordinator. They reset on restart and are not shared across processes. A shared
-store such as Redis is **deferred / optional** and is only relevant if multiple
-Coordinator processes are ever supported.
+In-process sliding windows are used for the intended single-process Coordinator.
+They reset on restart and are not shared across processes. A shared store such as
+Redis is **deferred / optional** and only relevant if multiple Coordinator
+processes are ever supported.
 
 #### Provisional defaults requiring testing
 
@@ -1069,7 +1074,7 @@ Coordinator processes are ever supported.
 | Enrollment attempts | 5 per minute per IP; 20 per hour per IP | Protect token guessing and registration floods. |
 | Authentication failures | 10 per minute per IP; 100 per hour per IP | Separate from successful heartbeat traffic. |
 | Admin requests | 60 per minute per admin token | Tune to operational use. |
-| Heartbeats | Per-credential limit near the expected heartbeat rate plus burst | Do not throttle legitimate heartbeats aggressively. |
+| Worker requests, including heartbeats | 60 per minute per worker credential | Increase only after load testing and with bounded worker counts. |
 | Maximum workers | 1,000 | Depends on hardware and SQLite write load. |
 | Audit retention | 90 days or 100 MB, whichever comes first | Must be bounded and documented. |
 
@@ -1078,11 +1083,12 @@ SQLite write performance and expected network size.
 
 ### 10.4 Host-header allowlist
 
-Use a trusted-host allowlist to reduce DNS-rebinding risk. The default local
-allowlist should include literal loopback hosts and the configured canonical
-Coordinator hostname. A `Host` header is not authentication; an attacker who can
-make direct HTTP requests can set it. The allowlist protects browsers and
-misconfigured clients, not a determined network attacker.
+The Coordinator checks `Host` against `OPENCOMPUTE_ALLOWED_HOSTS`, defaulting to
+`127.0.0.1` and `::1`. It does not trust forwarded headers. Plain HTTP is
+accepted only when both the peer address and Host are literal loopback IPs;
+`localhost` is not accepted for HTTP. HTTPS requests may use a configured
+canonical host. A `Host` header is not authentication; the allowlist helps
+against DNS rebinding and misconfiguration, but is not a network boundary.
 
 ### 10.5 Audit events
 
@@ -1274,18 +1280,18 @@ current or promised protections.
 |---|---|---|
 | Request validation | Implemented | Keep and extend. |
 | Worker ID | Implemented as a hashed identifier with a random fallback | Keep as an identifier only. |
-| Registration | Open, unauthenticated | Planned: enrollment token required. |
-| Heartbeats | Open, unauthenticated | Planned: per-worker bearer credential. |
-| Read endpoints | Public | Planned: admin-only. |
+| Registration | Admin-issued, worker-ID-bound one-time enrollment token | Keep single-use and atomic. |
+| Heartbeats | Scoped worker bearer credential | Keep bound to one worker and revocable. |
+| Read endpoints | Admin-only | Keep admin authorization required. |
 | Worker self-status reads | Public today as part of listing | Planned: not available to workers in v1. |
-| Credentials | None | Planned: three token types; opaque random tokens; SHA-256 hashes at rest. |
-| Worker credential expiry | None | Planned: none in v1; explicit revocation and re-enrollment. |
-| Revocation | None | Planned: per-worker revocation; admin rotation. |
-| Worker persistence | SQLite with versioned migrations, WAL, transactions and process lock (Phase 2B.1) | Extend with credential, enrollment and audit tables. |
-| Transport | HTTP by default | Planned: HTTPS required for non-loopback; literal loopback HTTP only for development. |
-| Coordinator identity | Not verified | Planned: dedicated CA or certificate trust; hostname/SAN verification. |
-| Rate limiting | None | Planned: per-IP and per-credential limits. |
-| Audit logging | Basic application logs only | Planned: structured, redacted events; no per-heartbeat success flood. |
+| Credentials | Three opaque token types; SHA-256 hashes at rest | Protect issuance, storage and recovery. |
+| Worker credential expiry | None | Explicit revocation and deliberate re-enrollment. |
+| Revocation | Per-worker revocation and admin rotation | Keep offline recovery deliberate. |
+| Worker persistence | SQLite migrations, WAL, transactions, process lock and security tables | Add documented restore procedure. |
+| Transport | Literal loopback HTTP only; remote requests require HTTPS and allowlisted Host | Operator configures server certificates; network deployment remains unreviewed. |
+| Coordinator identity | Agent verifies HTTPS certificate and hostname; optional CA bundle | Document CA issuance and rotation. |
+| Rate limiting | In-process per-peer/per-credential sliding windows | Load test limits; they reset on process restart. |
+| Audit logging | Redacted security events with bounded rows; no per-heartbeat flood | External tamper protection remains deferred. |
 | Local policy | Advisory limits | Planned: locally enforced policy; Coordinator cannot override. |
 | Task execution | Does not exist | Planned: declarative, locally validated, sandboxed. |
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def apply_migrations(connection: sqlite3.Connection, *, applied_at: str) -> None:
@@ -50,6 +50,64 @@ def apply_migrations(connection: sqlite3.Connection, *, applied_at: str) -> None
             connection.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (1, applied_at),
+            )
+        versions = {
+            row[0]
+            for row in connection.execute(
+                "SELECT version FROM schema_migrations"
+            ).fetchall()
+        }
+        if 2 not in versions:
+            connection.execute(
+                """CREATE TABLE worker_credentials (
+                    credential_hash TEXT PRIMARY KEY,
+                    worker_id TEXT NOT NULL REFERENCES workers(worker_id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    revoked_at TEXT
+                )"""
+            )
+            connection.execute(
+                """CREATE UNIQUE INDEX one_active_credential_per_worker_idx
+                   ON worker_credentials(worker_id) WHERE revoked_at IS NULL"""
+            )
+            connection.execute(
+                """CREATE TABLE enrollment_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    expected_worker_id TEXT,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    used_by_worker_id TEXT
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE admin_credentials (
+                    credential_hash TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    revoked_at TEXT
+                )"""
+            )
+            connection.execute(
+                """CREATE UNIQUE INDEX one_active_admin_credential_idx
+                   ON admin_credentials((1)) WHERE revoked_at IS NULL"""
+            )
+            connection.execute(
+                """CREATE TABLE audit_log (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK (length(event_type) <= 64),
+                    worker_id TEXT,
+                    remote_address TEXT,
+                    request_id TEXT,
+                    reason_code TEXT CHECK (reason_code IS NULL OR length(reason_code) <= 64)
+                )"""
+            )
+            connection.execute(
+                "CREATE INDEX audit_log_occurred_at_idx ON audit_log(occurred_at)"
+            )
+            connection.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (2, applied_at),
             )
         connection.commit()
     except Exception:

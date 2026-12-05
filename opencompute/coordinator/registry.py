@@ -52,6 +52,32 @@ class WorkerRegistry:
         self._store.add(worker)
         return worker
 
+    def enroll(
+        self,
+        registration: WorkerRegistration,
+        *,
+        enrollment_token_hash: str,
+        worker_credential_hash: str,
+        token_checked_at: datetime,
+    ) -> tuple[Worker | None, str | None]:
+        """Consume an enrollment token and atomically create/reuse its worker."""
+        registered_at = self._clock.now()
+        worker = Worker(
+            **registration.model_dump(),
+            status=WorkerStatus.ONLINE,
+            registered_at=registered_at,
+            last_seen_at=registered_at,
+        )
+        result = self._store.consume_enrollment_token(
+            enrollment_token_hash,
+            worker,
+            worker_credential_hash,
+            token_checked_at,
+        )
+        if result is not None:
+            return None, result
+        return self._store.get(registration.worker_id), None
+
     def heartbeat(
         self,
         worker_id: str,

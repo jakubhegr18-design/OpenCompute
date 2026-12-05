@@ -40,11 +40,13 @@ def test_heartbeat_updates_last_seen_and_keeps_worker_online(
     assert worker["simulated"] is True
 
 
-def test_heartbeat_for_unknown_worker_returns_404(client: TestClient) -> None:
+def test_heartbeat_requires_authentication_before_resolving_worker(
+    client: TestClient,
+) -> None:
     response = client.post(f"{WORKERS_URL}/missing/heartbeat")
 
-    assert response.status_code == 404
-    assert response.json() == {"detail": "Worker 'missing' not found"}
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
 
 
 def test_worker_stays_online_before_timeout_and_goes_offline_after(
