@@ -9,13 +9,32 @@ The Coordinator and Worker Agent currently have:
 
 - No authentication or authorization.
 - No cryptographic verification of worker identity.
+- No enrollment process or per-worker credentials.
+- No distinct worker, admin or enrollment token types.
+- No admin-only read policy; worker listing and detail routes are public.
+- No persistent identity or credential storage.
+- No credential file on the Agent and no backup/restore security procedure.
 - No guaranteed secure multi-machine communication (plain HTTP by default).
-- No task execution sandbox.
+- No rate limiting, request body size limit, or structured audit log.
+- No task execution, task sandbox, or remote command interface.
 - Resource limits that are advisory, not enforced.
+- No implemented migration path away from anonymous registration.
 
 Run OpenCompute only on localhost or a trusted network you control. Do not
 expose it to the public internet and do not run untrusted workloads. See the
 [README](README.md) and [threat model](docs/THREAT_MODEL.md) for details.
+
+The [security architecture](docs/SECURITY_ARCHITECTURE.md) describes the
+**proposed v1** design: distinct worker, admin and enrollment token types;
+admin-only worker reads; atomic single-use enrollment; SHA-256 credential hashes;
+no automatic worker credential expiry; SQLite persistence; backup and restore as
+a security event; and verified HTTPS outside literal loopback addresses. A worker
+with an active credential cannot be enrolled again; re-enrollment replaces a
+revoked or absent credential on the existing worker record. The reverse-proxy
+backend hop must also use TLS or OS-protected local IPC. The document is
+documentation only. None of those controls is implemented yet, and it must not be
+read as a claim that OpenCompute is secure. Adopting the design is a deliberate
+breaking change with no anonymous fallback.
 
 This policy is provided for information only. It is not a legal document and
 does not create any obligation to provide support, fixes or response times.
@@ -90,6 +109,7 @@ not a legal guarantee and does not override applicable law.
 
 ## No security claims
 
-Completing this policy or the accompanying threat model does **not** make
-OpenCompute secure. It documents known limitations so users can make informed
-decisions.
+Completing this policy, the accompanying threat model, or the proposed security
+architecture does **not** make OpenCompute secure. These documents record known
+limitations and intended controls so users can make informed decisions. A
+design document is not an implemented safeguard.

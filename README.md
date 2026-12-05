@@ -122,6 +122,7 @@ tests/            # pytest unit, API and concurrency tests
 docs/
   API.md                      # endpoint reference and PowerShell examples
   HARDWARE_DETECTION.md       # hardware detection methods and output
+  SECURITY_ARCHITECTURE.md    # proposed auth, enrollment, persistence and TLS design
   THREAT_MODEL.md             # assets, trust boundaries and attack scenarios
   WORKER_AGENT.md             # agent setup, configuration and behavior
   TECHNOLOGY_EVALUATION.md    # evaluation of PAIR, Ollama, llama.cpp, etc.
@@ -288,6 +289,17 @@ OpenCompute is early alpha and **not safe for real use yet**. See:
   how to report a vulnerability privately.
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for assets, trust boundaries,
   current attack scenarios and planned mitigations.
+- [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) for the
+  **proposed** authentication, enrollment, persistence, TLS and local-ownership
+  design. This is documentation only; those controls are **not implemented** in
+  the current code. The proposed v1 design uses distinct worker, admin and
+  enrollment token types, admin-only worker reads, atomic single-use enrollment,
+  SHA-256 credential hashes, no automatic worker credential expiry, and verified
+  HTTPS outside literal loopback addresses. A worker with an active credential
+  cannot be enrolled again; re-enrollment replaces a revoked or absent credential
+  on the existing worker record. The reverse-proxy backend hop must also use TLS
+  or OS-protected local IPC. Adopting the design is a deliberate breaking change
+  with no anonymous fallback.
 
 Dependency vulnerabilities are checked in CI with `pip-audit`. This does not
 make the project secure; it is one part of the security baseline.
@@ -319,7 +331,10 @@ ourselves.
 ## Limitations
 
 - The registry is in-memory; restarting the Coordinator loses all workers.
-- There is no authentication or transport encryption yet.
+- There is no authentication, enrollment process, per-worker credential,
+  distinct worker/admin/enrollment token types, admin-only read policy,
+  persistent credential storage, Agent credential file, transport encryption,
+  rate limiting, structured audit log, or backup/restore security procedure yet.
 - Detection is sweep-based: up to one interval of delay after the timeout.
 - Nothing enforces that `simulated` is truthful; any client can set it.
 - Hardware detection is a one-shot snapshot. The Worker Agent separately samples
