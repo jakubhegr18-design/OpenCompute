@@ -2,12 +2,11 @@
 
 ## Status and scope
 
-This threat model describes OpenCompute as implemented through **Phase 3.3**
-(commit `94b5e2b`), plus the documentation and CI dependency audit added in
-**Phase 3.4 Part 1** (commit `90cef6f`) and the architecture documentation added
-in **Phase 3.4 Part 2A**. Phase 3.4 Part 2A is documentation only; it does not
-change runtime behaviour, authentication, encryption or persistence. This is a
-living document and will change as the project grows.
+This threat model describes the current code through **Phase 2B.1 SQLite
+worker persistence**, plus the existing Worker Agent and hardware detection.
+SQLite worker records are implemented; the security architecture's credential,
+enrollment, TLS, authorization, audit and restore controls remain unimplemented.
+This is a living document and will change as the project grows.
 
 The proposed security architecture is documented in
 [`docs/SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md). It is a design
@@ -43,7 +42,8 @@ OpenCompute is **not secure today**. This document separates:
 
 ## Current architecture (summary)
 
-- The Coordinator is a FastAPI application that stores workers **in memory**.
+- The Coordinator is a FastAPI application that stores workers in SQLite with a
+  versioned schema, a single-process lock and WAL mode.
 - Workers register over HTTP, send periodic heartbeats, and may optionally send
   CPU, RAM and first-GPU utilization samples.
 - The Worker Agent runs in the foreground, detects hardware once, registers,
@@ -59,8 +59,9 @@ OpenCompute is **not secure today**. This document separates:
   not exist, so there is nothing to keep separate.
 - There are **no admin-only read endpoints**; listing and detail routes are
   public.
-- There is **no persistent identity storage**. Restarting the Coordinator loses
-  every worker, and the agent currently re-registers after a heartbeat `404`.
+- Worker records persist across restart, but there is **no worker credential or
+  authenticated identity**. Workers are marked offline at startup and the
+  current unauthenticated heartbeat can bring them online again.
 - There is **no credential file on the Agent**, no backup/restore security
   policy, and no migration path away from anonymous registration.
 - There is **no rate limiting, request body size limit, or Host-header
@@ -123,7 +124,7 @@ These are real, current protections. None of them authenticate a caller.
 | Read-only hardware detection | `opencompute/hardware` | Self-reported data can still be false |
 | Fault-isolated sampling | `ResourceSampler` | Failed reads become `null`; values are unverified |
 | Request timeouts and typed errors | Agent HTTP client | No authentication, no certificate pinning |
-| Thread-safe in-memory store | Coordinator | Data is lost on restart; no audit trail |
+| SQLite worker store with a process lock | Coordinator | Protects worker persistence; has no authentication or audit trail |
 | Localhost documentation | README and docs | Not enforced by application code |
 | Secret file exclusions | `.gitignore` | No automated secret scanning is bundled |
 | Dependency pinning | `requirements.txt`, `requirements.lock.txt` | No hash pinning; CVE scanning is CI-only (Phase 3.4) |
@@ -260,19 +261,20 @@ These are not directly exploitable by themselves, but they block safe growth.
 - **No revocation.** A compromised worker cannot be cleanly removed.
 - **Advisory limits only.** The Coordinator records `accepting_tasks`, but
   nothing enforces CPU, RAM, GPU or time limits.
-- **No persistent identity or credentials.** There is nothing to persist yet,
-  and the current store is process-local.
+- **No credentials or ownership model.** Worker records persist, but a worker ID
+  is not proof of identity and the API remains unauthenticated.
 - **`httpx` trusts environment settings by default.** Proxy and CA environment
   variables can change where traffic goes or what is trusted.
 - **Hardware detection invokes `nvidia-smi` through `PATH`.** A local attacker
   can replace the binary.
-- **No maximum worker count.** The in-memory registry can grow without bound.
+- **No maximum worker count.** The persistent registry can grow without bound.
 - **No admin surface.** There is no safe way to create enrollment tokens,
   revoke workers, or inspect audit events.
 - **No authentication-failure audit trail.** Only basic application logs exist,
   so incidents cannot be reconstructed from structured events.
-- **In-memory state loss.** A restart loses all registrations and forces the
-  agent to re-register, which is incompatible with durable credentials.
+- **Heartbeat identity is unauthenticated.** Persistence prevents worker
+  records from disappearing on restart, but the current Agent can still
+  re-register after `404` without proving ownership.
 - **CORS is not enabled.** This gives accidental partial browser protection, but
   it is not a designed security control.
 
@@ -350,8 +352,9 @@ the revoked credential rather than duplicating the worker. Backups must use
 SQLite's supported mechanisms and account for WAL consistency; copying only a
 live `.db` file is not sufficient.
 
-Today the equivalent is simpler and less controlled: the in-memory store loses
-everything on restart, and the agent re-registers automatically.
+Worker data now persists across restart, but there are no credentials to revoke
+and no authenticated recovery flow. The Agent still re-registers automatically
+after a heartbeat `404` in this phase.
 
 ### Consequence: malicious local process
 
@@ -417,8 +420,8 @@ current vulnerabilities. They become critical as soon as tasks are added.
 
 ## Planned mitigations
 
-Everything in this table except the Phase 3.4 CI dependency audit is **not
-implemented yet**. The design is documented in
+Everything in this table except worker-only SQLite persistence and the Phase
+3.4 CI dependency audit is **not implemented yet**. The design is documented in
 [`docs/SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md), but a design is not
 a control. These entries must not be described as current protections.
 
@@ -431,7 +434,7 @@ a control. These entries must not be described as current protections.
 | Admin token bootstrap, protected storage, offline recovery and rotation | Required for v1; not implemented | Persistent storage |
 | Admin-only worker reads in v1 | Required for v1; not implemented | Admin authentication |
 | Generic `401` policy and authenticate-authorize-resolve ordering | Required for v1; not implemented | Authentication dispatcher |
-| SQLite schema, migrations, transactions and fail-closed startup | Required for v1; not implemented | Schema and migration work |
+| SQLite worker schema, migrations, transactions, single-process lock and fail-closed startup | Implemented for workers in Phase 2B.1; credential/enrollment/audit schema remains | Extend storage for security v1 |
 | Backup/restore security procedure | Required for v1; not implemented | Persistence |
 | Platform-specific credential-file permissions and atomic writes | Required for v1; not implemented | Agent storage |
 | TLS verification, SAN/hostname checks, `trust_env=False`, redirects off, TLS or OS-protected IPC on reverse-proxy backend | Required for v1; not implemented | Worker authentication and configuration |

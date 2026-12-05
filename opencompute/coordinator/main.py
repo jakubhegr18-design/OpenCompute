@@ -20,15 +20,16 @@ from .clock import Clock
 from .config import Settings
 from .monitor import OfflineMonitor
 from .registry import WorkerRegistry
-from .store import InMemoryWorkerStore, WorkerStore
+from .sqlite_store import SQLiteWorkerStore
+from .store import WorkerStore
 
 DESCRIPTION = """
 The OpenCompute Coordinator tracks worker hardware and availability so that AI
 work can later be routed to suitable machines.
 
-**Current scope (Phase 2):** worker registration, heartbeats, online/offline
-detection and inspection. Task assignment, routing and authentication are not
-implemented yet.
+**Current scope (Phase 2B.1):** persistent worker registration, heartbeats,
+online/offline detection and inspection. Task assignment, routing and
+authentication are not implemented yet.
 
 Workers carry a `simulated` flag so virtual workers on the development machine
 are clearly distinguishable from real computers.
@@ -52,17 +53,33 @@ def create_app(
     database adapter) can supply their own implementations.
     """
     resolved_settings = settings or Settings()
+    resolved_store = (
+        store
+        if store is not None
+        else SQLiteWorkerStore(
+            resolved_settings.database_path,
+            busy_timeout_seconds=resolved_settings.database_busy_timeout_seconds,
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         monitor: OfflineMonitor = app.state.monitor
-        if resolved_settings.monitor_enabled:
-            monitor.start()
         try:
+            initialize = getattr(resolved_store, "initialize", None)
+            if initialize is not None:
+                initialize()
+            if resolved_settings.monitor_enabled:
+                monitor.start()
             yield
         finally:
             # Always stop the task, including on startup failures or reload.
-            await monitor.stop()
+            try:
+                await monitor.stop()
+            finally:
+                close = getattr(resolved_store, "close", None)
+                if close is not None:
+                    close()
 
     app = FastAPI(
         title="OpenCompute Coordinator",
@@ -84,7 +101,7 @@ def create_app(
     )
 
     registry = WorkerRegistry(
-        store or InMemoryWorkerStore(),
+        resolved_store,
         clock=clock,
         heartbeat_timeout=timedelta(
             seconds=resolved_settings.heartbeat_timeout_seconds

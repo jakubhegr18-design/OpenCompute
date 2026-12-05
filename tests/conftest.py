@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from opencompute.coordinator.config import Settings
 from opencompute.coordinator.main import create_app
+from opencompute.coordinator.store import InMemoryWorkerStore
 
 
 class FakeClock:
@@ -45,7 +46,9 @@ def app(fake_clock: FakeClock) -> FastAPI:
         monitor_interval_seconds=5.0,
         monitor_enabled=False,
     )
-    return create_app(settings=settings, clock=fake_clock)
+    return create_app(
+        store=InMemoryWorkerStore(), settings=settings, clock=fake_clock
+    )
 
 
 @pytest.fixture

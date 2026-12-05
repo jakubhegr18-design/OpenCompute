@@ -1,16 +1,17 @@
 # OpenCompute Security Architecture
 
-## Status: design document, not implemented
+## Status: security design; partial persistence implemented
 
-This document is the approved design specification for OpenCompute security. It
-is **documentation only**. Except where a control is explicitly marked
-**Implemented today**, nothing in this document exists in the code yet.
+This document is the approved design specification for OpenCompute security.
+Most controls below remain proposals. The current source implements only the
+Phase 2B.1 worker-only SQLite persistence described in section 7; it does not
+implement authentication or other security controls.
 
-As of commit `90cef6f`, OpenCompute has:
+Current implementation status:
 
 - **No authentication or authorization.**
 - **No enrollment process and no worker credentials.**
-- **No persistent worker or credential storage.**
+- **Worker records are stored in SQLite. No credential storage exists yet.**
 - **No TLS enforcement and no Coordinator identity verification.**
 - **No rate limiting, request body size limit, or audit log.**
 - **No enforced local resource limits.**
@@ -23,7 +24,7 @@ implemented deliberately. Do not describe them as current protections.
 
 | Label | Meaning |
 |---|---|
-| **Implemented today** | Exists in the current code at `90cef6f`. |
+| **Implemented today** | Exists in the current source and has been verified. |
 | **Required for v1** | Approved requirement for the first security implementation. Not implemented. |
 | **Planned** | Approved direction for a later phase. Not implemented. |
 | **Deferred / optional** | Explicitly outside v1; may be revisited later. Not implemented. |
@@ -687,9 +688,11 @@ re-enrollment replaces it.
 
 ### 7.1 Current state
 
-**Implemented today:** workers are stored in memory. Restarting the Coordinator
-loses all registrations. The agent currently re-registers automatically after a
-heartbeat `404`.
+**Implemented today (Phase 2B.1):** worker records and metrics persist in
+SQLite. Migrations are versioned, writes are transactional, the database uses
+WAL, and one Coordinator process owns a database through an OS lock. A restart
+marks persisted online workers offline; the current unauthenticated Agent
+heartbeat can bring them online again. Worker credentials do not exist.
 
 There is no persistent credential storage today because there are no
 credentials.
@@ -702,7 +705,7 @@ runtime dependency.
 | Table | Purpose and required constraints |
 |---|---|
 | `schema_migrations` | Applied schema version. Primary key on version. |
-| `workers` | Worker registration data, status, timestamps and latest metrics. Primary key on `worker_id`. |
+| `workers` | Worker registration data, status, timestamps and latest metrics. `worker_id` unique; Phase 2B.1 also stores a persistent `insertion_order` key. |
 | `worker_credentials` | SHA-256 hashes of worker credentials, bound to worker IDs. Primary key or unique constraint on `credential_hash`; foreign key to `workers`; `created_at`, `revoked_at`; index on `worker_id`; a partial unique index on `worker_id` where `revoked_at IS NULL` ensures at most one active credential per worker. |
 | `enrollment_tokens` | Hashes of short-lived, single-use enrollment tokens. Primary key or unique constraint on `token_hash`; optional `expected_worker_id`; `created_at`, `expires_at`, `used_at`, `used_by_worker_id`. |
 | `admin_credentials` | SHA-256 hashes of admin tokens. Primary key or unique constraint on `credential_hash`; `created_at`, `revoked_at`. |
@@ -719,9 +722,10 @@ Schema requirements:
 
 ### 7.3 Transactions and concurrency model
 
-The intended deployment is **one Coordinator process**. SQLite plus in-process
-rate limiting is not designed for multiple Coordinator processes, and high
-availability is deferred / optional.
+The supported deployment is **one Coordinator process**. The current SQLite
+worker store holds a cross-process OS lock, so a second cooperating Coordinator
+fails startup. SQLite plus future in-process rate limiting is not designed for
+multiple Coordinator processes, and high availability is deferred / optional.
 
 **Required for v1:**
 
@@ -747,12 +751,13 @@ authorization.
 
 **Required for v1:**
 
-1. Open the database and enable foreign keys.
+1. Acquire the database process lock, open the database and enable foreign keys.
 2. Run a bounded integrity check.
 3. Apply pending migrations in a transaction.
 4. Load persisted workers.
-5. Mark previously online workers offline until their first authenticated
-   heartbeat after the restart.
+5. Mark previously online workers offline. The current persistence phase accepts
+   unauthenticated heartbeats; the future authenticated implementation must keep
+   workers offline until an authenticated heartbeat.
 6. Keep unexpired, unused enrollment tokens valid.
 7. Start the offline monitor.
 
@@ -767,15 +772,19 @@ Failure behaviour:
 - **Back up the database before applying migrations** so a failed migration can
   be investigated.
 
-A worker becomes online again on its next authenticated heartbeat.
+A worker becomes online on its next heartbeat. Authentication is a later phase.
 
 ### 7.5 Database directory and sidecar protection
 
-**Required for v1:** restrict the database file, its directory, and SQLite
-sidecar files (`-wal`, `-shm`) to the Coordinator account. Exclude them from
-version control and from world-readable backups. On Windows, use ACLs; on
-Linux/macOS, use restrictive directory and file modes. Do not assume that
-protecting only the main `.db` file protects the WAL contents.
+**Implemented today (Phase 2B.1):** use restrictive directory and file
+permissions on POSIX. On Windows, apply and verify ACLs using inbox system
+tools. The protected data directory and SQLite files grant access to the
+Coordinator account only. The Coordinator rejects a configured directory that
+contains unrelated files rather than changing a general-purpose folder's ACL.
+Administrators can still take ownership or otherwise access local data. A
+failure to apply or verify the ACL prevents startup. Exclude the database from
+version control and protect backups. Do not assume that protecting only the
+main `.db` file protects WAL contents.
 
 ### 7.6 Timestamps
 
@@ -1261,7 +1270,7 @@ current or promised protections.
 
 ### 13.1 Status summary
 
-| Area | Current state at `90cef6f` | Proposed v1 direction |
+| Area | Current state | Proposed v1 direction |
 |---|---|---|
 | Request validation | Implemented | Keep and extend. |
 | Worker ID | Implemented as a hashed identifier with a random fallback | Keep as an identifier only. |
@@ -1272,7 +1281,7 @@ current or promised protections.
 | Credentials | None | Planned: three token types; opaque random tokens; SHA-256 hashes at rest. |
 | Worker credential expiry | None | Planned: none in v1; explicit revocation and re-enrollment. |
 | Revocation | None | Planned: per-worker revocation; admin rotation. |
-| Persistence | In-memory | Planned: SQLite with migrations and constraints. |
+| Worker persistence | SQLite with versioned migrations, WAL, transactions and process lock (Phase 2B.1) | Extend with credential, enrollment and audit tables. |
 | Transport | HTTP by default | Planned: HTTPS required for non-loopback; literal loopback HTTP only for development. |
 | Coordinator identity | Not verified | Planned: dedicated CA or certificate trust; hostname/SAN verification. |
 | Rate limiting | None | Planned: per-IP and per-credential limits. |

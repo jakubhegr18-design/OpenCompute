@@ -219,6 +219,24 @@ running offline sweep.
 | `OPENCOMPUTE_HEARTBEAT_TIMEOUT_SECONDS` | `15` | Seconds without a heartbeat before a worker becomes offline |
 | `OPENCOMPUTE_MONITOR_INTERVAL_SECONDS` | `5` | Seconds between offline-detection sweeps |
 | `OPENCOMPUTE_MONITOR_ENABLED` | `true` | Set to `false` to disable the background monitor |
+| `OPENCOMPUTE_DATABASE_PATH` | Per-user application data directory | SQLite database file |
+| `OPENCOMPUTE_DATABASE_BUSY_TIMEOUT_SECONDS` | `5` | Maximum SQLite lock wait |
+
+Worker records and metrics persist across Coordinator restarts. On Windows the
+default location is `%LOCALAPPDATA%\OpenCompute\Coordinator`; on Linux and
+macOS it is `$XDG_STATE_HOME/opencompute/coordinator`, falling back to
+`~/.local/state/opencompute/coordinator`. Set `OPENCOMPUTE_DATABASE_PATH` to
+override the database file. Only one Coordinator process can own a database at
+a time; an OS lock prevents a second instance from starting. The Windows
+directory and SQLite files receive protected ACLs granting access only to the
+Coordinator account. The override must point into a dedicated data directory;
+the Coordinator refuses directories containing unrelated files. Startup fails
+if ACL setup or verification fails.
+
+Workers marked online before shutdown are set offline at startup and become
+online again on their next heartbeat. Use SQLite's backup API for live backups;
+copying only the database file while the Coordinator is running may omit WAL
+data.
 
 Offline detection is not instantaneous: a worker is marked offline after the
 timeout **plus up to one sweep interval**. With the defaults, that is between

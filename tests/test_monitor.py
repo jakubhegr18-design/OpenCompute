@@ -77,7 +77,8 @@ def test_app_lifespan_starts_and_stops_the_monitor() -> None:
             heartbeat_timeout_seconds=15.0,
             monitor_interval_seconds=60.0,
             monitor_enabled=True,
-        )
+        ),
+        store=InMemoryWorkerStore(),
     )
     monitor = app.state.monitor
 
@@ -94,7 +95,8 @@ def test_monitor_can_be_disabled() -> None:
             heartbeat_timeout_seconds=15.0,
             monitor_interval_seconds=60.0,
             monitor_enabled=False,
-        )
+        ),
+        store=InMemoryWorkerStore(),
     )
 
     with TestClient(app):

@@ -58,8 +58,10 @@ The Coordinator can:
   exceed their declared CPU, RAM, GPU or VRAM limits with
   `accepting_tasks: false`.
 
-Workers are held in memory for now. Storage sits behind a `WorkerStore`
-interface so a database can replace it later without changing the API.
+Worker registrations are stored in SQLite and survive Coordinator restarts.
+The storage adapter implements the existing `WorkerStore` interface, so the
+HTTP API and Worker Agent contract are unchanged. The database is local to the
+Coordinator and does not add authentication or encryption.
 
 The hardware detector can also run on its own on any computer:
 
@@ -98,6 +100,10 @@ opencompute/
     monitor.py    # background offline detector
     registry.py   # registration, heartbeat and ageing logic
     store.py      # WorkerStore protocol + in-memory implementation
+    sqlite_store.py      # persistent SQLite implementation
+    migrations.py        # versioned SQLite schema migrations
+    process_lock.py      # one Coordinator process per database
+    database_security.py # database directory and file permissions
   agent/
     __init__.py   # public agent API
     __main__.py   # python -m opencompute.agent
@@ -163,13 +169,29 @@ uvicorn opencompute.coordinator.main:app --reload
 
 Keep it bound to `127.0.0.1` until authentication and TLS exist.
 
-### Heartbeat configuration
+### Coordinator configuration
 
 | Environment variable | Default | Meaning |
 |---|---:|---|
 | `OPENCOMPUTE_HEARTBEAT_TIMEOUT_SECONDS` | `15` | Seconds without a heartbeat before a worker becomes offline |
 | `OPENCOMPUTE_MONITOR_INTERVAL_SECONDS` | `5` | Seconds between offline sweeps |
 | `OPENCOMPUTE_MONITOR_ENABLED` | `true` | Set to `false` to disable the monitor |
+| `OPENCOMPUTE_DATABASE_PATH` | Per-user application data directory | SQLite database file |
+| `OPENCOMPUTE_DATABASE_BUSY_TIMEOUT_SECONDS` | `5` | Maximum SQLite lock wait |
+
+On Windows the default database is under `%LOCALAPPDATA%\OpenCompute\Coordinator`;
+on Linux and macOS it is under `$XDG_STATE_HOME/opencompute/coordinator` (or
+`~/.local/state/opencompute/coordinator` when `XDG_STATE_HOME` is unset). The
+Coordinator acquires an OS lock for that database and refuses to start if
+another instance already owns it. On Windows it applies and verifies a
+restricted ACL; if that cannot be established it fails startup. A configured
+database path must be in a dedicated directory. The database and its
+`-wal`/`-shm` sidecars contain worker hardware and usage metadata.
+
+Workers that were online before a Coordinator restart start offline. Their
+next heartbeat brings them online again. For a consistent live backup, use
+SQLite's backup API; do not copy only the `.sqlite3` file while the Coordinator
+is running.
 
 Example for a quick offline-detection demo:
 
@@ -290,9 +312,10 @@ OpenCompute is early alpha and **not safe for real use yet**. See:
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for assets, trust boundaries,
   current attack scenarios and planned mitigations.
 - [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) for the
-  **proposed** authentication, enrollment, persistence, TLS and local-ownership
-  design. This is documentation only; those controls are **not implemented** in
-  the current code. The proposed v1 design uses distinct worker, admin and
+  **proposed** authentication, enrollment, TLS and local-ownership design.
+  Authentication and related controls are documentation only and are **not
+  implemented**. Phase 2B.1 implements worker-only SQLite persistence. The
+  proposed v1 design uses distinct worker, admin and
   enrollment token types, admin-only worker reads, atomic single-use enrollment,
   SHA-256 credential hashes, no automatic worker credential expiry, and verified
   HTTPS outside literal loopback addresses. A worker with an active credential
@@ -330,7 +353,9 @@ ourselves.
 
 ## Limitations
 
-- The registry is in-memory; restarting the Coordinator loses all workers.
+- The registry is stored in SQLite; worker records and metrics survive restart.
+- SQLite supports one Coordinator process per database. The application lock
+  prevents a second instance from opening it concurrently.
 - There is no authentication, enrollment process, per-worker credential,
   distinct worker/admin/enrollment token types, admin-only read policy,
   persistent credential storage, Agent credential file, transport encryption,
@@ -398,9 +423,10 @@ project does not claim those marks and uses a similar name only to describe its
 purpose.
 
 OpenCompute is **not production-ready**. It currently has no authentication,
-no transport encryption, no access control and no persistence. Run the
-Coordinator and Worker Agent only on localhost or a trusted network. Do not
-expose them to the public internet.
+no transport encryption, and no access control. Worker-only SQLite persistence
+does not protect the unauthenticated API. Run the Coordinator and Worker Agent
+only on localhost or a trusted network. Do not expose them to the public
+internet.
 
 The project does not include AI model weights or datasets. You are responsible
 for the models you load, the data you process, the hardware you use and your
