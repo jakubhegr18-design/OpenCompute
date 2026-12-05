@@ -34,6 +34,11 @@ from .credential_store import (
 )
 from .mapping import HardwareRegistrationError, build_registration
 from .monitoring import ResourceSampler
+from .offline_buffer import (
+    OfflineBufferError,
+    OfflineMetricBuffer,
+    default_buffer_path,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +54,7 @@ class WorkerAgent:
         detector: Callable[[], HardwareInfo] = detect_hardware,
         sampler: Callable[[], WorkerMetrics] | None = None,
         credential_store: WorkerCredentialStore | None = None,
+        offline_buffer: OfflineMetricBuffer | None = None,
         enrollment_token_provider: Callable[[], str] = lambda: getpass(
             "One-time OpenCompute enrollment token: "
         ),
@@ -59,6 +65,10 @@ class WorkerAgent:
         self._sampler = sampler
         self._credential_store = credential_store or WorkerCredentialStore(
             settings.credential_path or default_credential_path(settings.worker_id)
+        )
+        self._offline_buffer = offline_buffer or OfflineMetricBuffer(
+            settings.offline_buffer_path or default_buffer_path(settings.worker_id),
+            max_samples=settings.offline_buffer_max_samples,
         )
         self._enrollment_token_provider = enrollment_token_provider
 
@@ -176,10 +186,19 @@ class WorkerAgent:
         LOGGER.info("Sending heartbeats every %ss", interval)
         retry_delay = interval
         consecutive_failures = 0
+        try:
+            buffered_samples = self._offline_buffer.load()
+        except OfflineBufferError as exc:
+            LOGGER.error("Offline metric buffer is unavailable: %s", exc)
+            return False
 
         while not stop.wait(retry_delay):
+            sample = self._sample(sampler)
             try:
-                worker = self._client.heartbeat(worker_id, self._sample(sampler))
+                worker = self._client.heartbeat(worker_id, sample)
+                if buffered_samples:
+                    buffered_samples.clear()
+                    self._offline_buffer.save(buffered_samples)
                 consecutive_failures = 0
                 retry_delay = interval
                 LOGGER.debug(
@@ -227,6 +246,21 @@ class WorkerAgent:
                         exc,
                     )
                     return False
+                if sample is not None:
+                    buffered_samples.append(sample)
+                    try:
+                        self._offline_buffer.save(buffered_samples)
+                    except OfflineBufferError as buffer_exc:
+                        LOGGER.error("Could not buffer offline metrics: %s", buffer_exc)
+                        return False
+                if self._settings.offline_mode:
+                    consecutive_failures = 0
+                    retry_delay = self._next_retry_delay(0)
+                    LOGGER.warning(
+                        "Coordinator unavailable for '%s'; continuing in offline mode",
+                        worker_id,
+                    )
+                    continue
                 consecutive_failures += 1
                 if consecutive_failures > self._settings.max_retry_attempts:
                     LOGGER.error("Heartbeat retry limit reached for '%s'", worker_id)
@@ -238,6 +272,21 @@ class WorkerAgent:
                     exc,
                 )
             except CoordinatorError as exc:
+                if sample is not None:
+                    buffered_samples.append(sample)
+                    try:
+                        self._offline_buffer.save(buffered_samples)
+                    except OfflineBufferError as buffer_exc:
+                        LOGGER.error("Could not buffer offline metrics: %s", buffer_exc)
+                        return False
+                if self._settings.offline_mode:
+                    consecutive_failures = 0
+                    retry_delay = self._next_retry_delay(0)
+                    LOGGER.warning(
+                        "Coordinator unavailable for '%s'; continuing in offline mode",
+                        worker_id,
+                    )
+                    continue
                 consecutive_failures += 1
                 if consecutive_failures > self._settings.max_retry_attempts:
                     LOGGER.error("Heartbeat retry limit reached for '%s'", worker_id)

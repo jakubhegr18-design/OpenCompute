@@ -130,6 +130,9 @@ Every setting can be supplied with an environment variable prefixed with
 | `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
 | `OPENCOMPUTE_AGENT_MAX_RETRY_ATTEMPTS` | `5` | Consecutive transient heartbeat failures before stopping |
 | `OPENCOMPUTE_AGENT_MAX_RETRY_DELAY_SECONDS` | `60` | Maximum jittered retry delay |
+| `OPENCOMPUTE_AGENT_OFFLINE_MODE` | `true` | Continue sampling and reconnecting during transient Coordinator outages |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_MAX_SAMPLES` | `256` | Maximum locally buffered metric samples |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_PATH` | Protected per-user state directory | Optional local metric buffer path |
 | `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
 | `OPENCOMPUTE_AGENT_MONITOR_ENABLED` | `true` | Sample live CPU/RAM/GPU usage |
 | `OPENCOMPUTE_AGENT_MAX_CPU_PERCENT` | `90` | CPU limit for `accepting_tasks` |
@@ -313,6 +316,9 @@ should become `offline`. Restart the agent and it should return to `online`.
   previous sample stays visible until a newer heartbeat arrives.
 - **The Agent has no automatic credential recovery.** An administrator must
   revoke and deliberately re-enroll a worker after credential loss or `401`.
+- **Temporary Coordinator outages are tolerated.** The Agent continues local
+  sampling, stores a bounded metrics buffer, and retries with backoff. Workers
+  cannot be centrally listed or routed while the Coordinator is unavailable.
 - **No task execution or inference.** Worker limits and routing remain advisory.
 - **Loopback is the supported development setup.** Non-loopback Agent URLs
   require verified HTTPS; the prototype is not ready for untrusted or public

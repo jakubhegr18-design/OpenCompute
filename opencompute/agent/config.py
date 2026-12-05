@@ -76,6 +76,20 @@ class AgentSettings(BaseSettings):
         default=None,
         description="Private path for the persisted worker bearer credential.",
     )
+    offline_buffer_path: Path | None = Field(
+        default=None,
+        description="Private path for metrics collected while the Coordinator is unavailable.",
+    )
+    offline_buffer_max_samples: int = Field(
+        default=256,
+        ge=1,
+        le=10_000,
+        description="Maximum local metric samples retained while offline.",
+    )
+    offline_mode: bool = Field(
+        default=True,
+        description="Keep sampling and retrying through transient Coordinator outages.",
+    )
     worker_id: str = Field(
         default_factory=generate_worker_id,
         pattern=WORKER_ID_PATTERN,

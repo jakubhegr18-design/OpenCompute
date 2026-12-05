@@ -134,9 +134,21 @@ class FakeCredentialStore:
         self.credential = credential
 
 
+class FakeOfflineBuffer:
+    def __init__(self) -> None:
+        self.samples: list[WorkerMetrics] = []
+
+    def load(self) -> list[WorkerMetrics]:
+        return list(self.samples)
+
+    def save(self, samples: list[WorkerMetrics]) -> None:
+        self.samples = list(samples)
+
+
 def make_agent(
     client: FakeClient, settings: AgentSettings, **kwargs: Any
 ) -> WorkerAgent:
+    kwargs.setdefault("offline_buffer", FakeOfflineBuffer())
     return WorkerAgent(
         client,  # type: ignore[arg-type]
         settings,
@@ -250,6 +262,7 @@ def test_transient_heartbeat_failures_stop_after_bounded_retries() -> None:
         client,
         make_settings(
             max_retry_attempts=2,
+            offline_mode=False,
             heartbeat_interval_seconds=0.001,
             retry_interval_seconds=0.001,
             max_retry_delay_seconds=0.01,
@@ -258,6 +271,30 @@ def test_transient_heartbeat_failures_stop_after_bounded_retries() -> None:
     )
 
     assert agent.run() is False
+    assert client.heartbeats == ["pc1", "pc1", "pc1"]
+
+
+def test_offline_mode_keeps_running_and_reconnects() -> None:
+    stop = threading.Event()
+    client = FakeClient(
+        heartbeat_errors=[CoordinatorUnavailableError("offline") for _ in range(2)],
+        stop_event=stop,
+        stop_after_heartbeats=3,
+    )
+    agent = make_agent(
+        client,
+        make_settings(
+            offline_mode=True,
+            heartbeat_interval_seconds=0.001,
+            retry_interval_seconds=0.001,
+            max_retry_delay_seconds=0.01,
+            monitor_enabled=True,
+        ),
+        detector=make_hardware,
+        sampler=lambda: WorkerMetrics(cpu_percent=12.0, sampled_at=NOW),
+    )
+
+    assert agent.run(stop) is True
     assert client.heartbeats == ["pc1", "pc1", "pc1"]
 
 

@@ -11,6 +11,13 @@ advisory worker recommendations. This work has not been independently reviewed
 and does not establish that deployments are safe for untrusted or public
 networks. Task execution and inference remain absent.
 
+Temporary Coordinator outages are handled locally by the Worker Agent: it can
+continue hardware sampling, retain a bounded protected metrics buffer, and
+retry until the Coordinator returns. This does not provide centralized routing
+or a backup Coordinator. Whole-host failover remains a separate future design;
+the single-process SQLite Coordinator cannot be replicated by sharing its file
+over a network.
+
 Current implementation status:
 
 - **Authentication and enrollment exist, but operational recovery and deployment

@@ -85,6 +85,8 @@ The Worker Agent builds on that detection. On one computer it can:
 - Sample live CPU, RAM and first-GPU utilization on every heartbeat.
 - Declare resource limits and let the Coordinator compute `accepting_tasks`.
 - Send heartbeats on a configurable interval.
+- Continue local hardware sampling during temporary Coordinator outages and
+  reconnect automatically when the Coordinator returns.
 - Retry when the Coordinator is temporarily unavailable.
 - Re-register automatically if the Coordinator restarts and forgets the worker.
 
@@ -284,6 +286,9 @@ Agent settings can also come from environment variables:
 | `OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT` | `90` | RAM utilization limit |
 | `OPENCOMPUTE_AGENT_MAX_GPU_PERCENT` | `90` | GPU utilization limit |
 | `OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT` | `90` | VRAM utilization limit |
+| `OPENCOMPUTE_AGENT_OFFLINE_MODE` | `true` | Continue through temporary Coordinator outages |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_MAX_SAMPLES` | `256` | Maximum local metric samples retained |
+| `OPENCOMPUTE_AGENT_OFFLINE_BUFFER_PATH` | Protected per-user state directory | Optional local metric buffer path |
 
 Example with custom limits and monitoring disabled:
 
@@ -408,6 +413,10 @@ instructions are in [docs/NETWORK_DEPLOYMENT.md](docs/NETWORK_DEPLOYMENT.md) and
   describes one GPU.
 - A failed sample is skipped for that heartbeat rather than stopping the agent;
   the previous sample remains visible until a newer one arrives.
+- During a temporary Coordinator outage, the Agent keeps running and stores a
+  bounded local metrics buffer under the protected per-user Agent directory.
+  The Coordinator remains unavailable during the outage; the buffer is for
+  recovery and reconnect, not a second Coordinator.
 - Only NVIDIA GPUs are detected. AMD and Intel GPUs are not supported yet.
 - NVML (`pynvml`) is optional and not installed by default; without it the
   detector falls back to `nvidia-smi`.
