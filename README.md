@@ -3,12 +3,36 @@
 An open-source distributed AI computing platform that connects computers and
 coordinates their computing resources for AI workloads.
 
-> Status: **Phase 3.2 complete** — the Worker Agent detects hardware, registers
-> with the Coordinator and sends heartbeats.
-> The Coordinator from Phase 2 and hardware detection from Phase 3.1 are
-> complete. Multi-computer networking, live resource monitoring, task routing,
+> **⚠️ WARNING: OpenCompute is not safe for real use right now.** It is an early
+> experimental prototype with no authentication, no encryption and no task
+> isolation. Run it only on localhost or a trusted network you control, and never
+> expose it to the public internet. See the warning and disclaimer below.
+
+> Status: **Phase 3.3 complete** — the Worker Agent detects hardware, registers,
+> sends heartbeats and now includes live CPU, RAM and GPU utilization samples.
+> Workers declare resource limits and the Coordinator reports whether each worker
+> is currently accepting tasks.
+> The Coordinator from Phase 2, hardware detection from Phase 3.1 and the agent
+> from Phase 3.2 are complete. Multi-computer networking, task routing,
 > inference and authentication are **not implemented yet**. No performance or
 > environmental benefit is claimed.
+
+## ⚠️ Not safe for real use yet
+
+OpenCompute is an early experimental prototype and is **not safe for real use
+right now**. Use it only for development, testing and learning on a machine you
+control.
+
+- **No authentication or access control.** Anyone who can reach the Coordinator
+  can register workers, send heartbeats and read worker data.
+- **No encryption.** Traffic is plain HTTP unless you configure HTTPS yourself.
+- **No task execution, isolation or sandboxing**, and resource limits are
+  advisory only.
+- **Localhost or trusted network only.** Do not expose the Coordinator or Worker
+  Agent to the public internet, and do not run untrusted workloads.
+
+Do not rely on OpenCompute to protect your computer, your data or anyone else's.
+See [Limitations](#limitations) and [Disclaimer](#disclaimer) for details.
 
 ## Goals
 
@@ -30,6 +54,9 @@ The Coordinator can:
 - Bring an offline worker back online when a heartbeat arrives.
 - List workers, fetch one by ID, and filter by `online`/`offline`.
 - Distinguish simulated workers via an explicit `simulated` flag.
+- Store the latest resource sample from each heartbeat and flag workers that
+  exceed their declared CPU, RAM, GPU or VRAM limits with
+  `accepting_tasks: false`.
 
 Workers are held in memory for now. Storage sits behind a `WorkerStore`
 interface so a database can replace it later without changing the API.
@@ -47,12 +74,15 @@ The Worker Agent builds on that detection. On one computer it can:
 
 - Detect CPU, RAM and NVIDIA GPU information once at startup.
 - Register a real or simulated worker with the Coordinator.
+- Sample live CPU, RAM and first-GPU utilization on every heartbeat.
+- Declare resource limits and let the Coordinator compute `accepting_tasks`.
 - Send heartbeats on a configurable interval.
 - Retry when the Coordinator is temporarily unavailable.
 - Re-register automatically if the Coordinator restarts and forgets the worker.
 
-The agent is a foreground process in this phase. It does not monitor changing
-resource usage, execute tasks or run inference yet.
+The agent is a foreground process in this phase. It does not execute tasks or
+run inference yet, and the resource limits are advisory until task routing
+exists.
 
 ## Project structure
 
@@ -72,7 +102,9 @@ opencompute/
     __main__.py   # python -m opencompute.agent
     client.py     # Coordinator HTTP client and typed errors
     config.py     # environment/CLI settings
+    machine_id.py # stable hashed worker identity
     mapping.py    # detected hardware -> registration payload
+    monitoring.py # live CPU/RAM/GPU sampling
     runner.py     # register + heartbeat lifecycle
   hardware/
     __init__.py   # public hardware detection API
@@ -170,7 +202,8 @@ python -m opencompute.agent --worker-id pc1 --display-name "PC1" --heartbeat-int
 ```
 
 The agent detects this computer's hardware, registers, and keeps the worker
-online until you press **Ctrl+C**. To register once and exit:
+online until you press **Ctrl+C**. Every heartbeat also carries a live CPU, RAM
+and first-GPU sample. To register once and exit:
 
 ```powershell
 python -m opencompute.agent --worker-id pc1-once --once
@@ -188,9 +221,28 @@ Agent settings can also come from environment variables:
 | `OPENCOMPUTE_AGENT_HEARTBEAT_INTERVAL_SECONDS` | `5` | Heartbeat interval |
 | `OPENCOMPUTE_AGENT_RETRY_INTERVAL_SECONDS` | `5` | Registration retry delay |
 | `OPENCOMPUTE_AGENT_REQUEST_TIMEOUT_SECONDS` | `5` | HTTP request timeout |
+| `OPENCOMPUTE_AGENT_MONITOR_ENABLED` | `true` | Sample CPU/RAM/GPU usage on each heartbeat |
+| `OPENCOMPUTE_AGENT_MAX_CPU_PERCENT` | `90` | CPU utilization above which `accepting_tasks` becomes `false` |
+| `OPENCOMPUTE_AGENT_MAX_MEMORY_PERCENT` | `90` | RAM utilization limit |
+| `OPENCOMPUTE_AGENT_MAX_GPU_PERCENT` | `90` | GPU utilization limit |
+| `OPENCOMPUTE_AGENT_MAX_VRAM_PERCENT` | `90` | VRAM utilization limit |
+
+Example with custom limits and monitoring disabled:
+
+```powershell
+# Stop accepting tasks above 70% CPU or 80% RAM.
+python -m opencompute.agent --max-cpu-percent 70 --max-memory-percent 80
+
+# Send heartbeats without sampling this computer.
+python -m opencompute.agent --no-monitor
+```
 
 The heartbeat interval must be shorter than the Coordinator heartbeat timeout
 (15 seconds by default), otherwise the worker will keep going offline.
+
+Limits are self-imposed and advisory. A missing measurement (for example GPU
+data on a machine without an NVIDIA GPU) is ignored, not treated as a violation.
+The Coordinator does not schedule or throttle tasks yet.
 
 If you do not set a worker ID, the agent generates a stable machine-specific
 one such as `worker-4f2c9a1b7e30`. It is a truncated hash of a local machine
@@ -235,7 +287,7 @@ ourselves.
 3. Worker agent
    - Part 1: hardware detection — done
    - Part 2: register with the Coordinator and send heartbeats — done
-   - Part 3: live resource monitoring and limits — not started
+   - Part 3: live resource monitoring and limits — done
 4. Simulation: multiple virtual workers on PC1
 5. Intelligent routing
 6. Multi-computer networking
@@ -249,8 +301,15 @@ ourselves.
 - There is no authentication or transport encryption yet.
 - Detection is sweep-based: up to one interval of delay after the timeout.
 - Nothing enforces that `simulated` is truthful; any client can set it.
-- Hardware detection is a one-shot snapshot: CPU/RAM/GPU utilization is read at
-  the moment of the call, with no background monitoring yet (Phase 3.3).
+- Hardware detection is a one-shot snapshot. The Worker Agent separately samples
+  live CPU, RAM and GPU utilization on each heartbeat; the detection module
+  itself does not run background monitoring.
+- Resource limits are advisory: the Coordinator records `accepting_tasks` but no
+  task scheduler enforces it yet.
+- Live metrics cover only the first NVIDIA GPU because the registration contract
+  describes one GPU.
+- A failed sample is skipped for that heartbeat rather than stopping the agent;
+  the previous sample remains visible until a newer one arrives.
 - Only NVIDIA GPUs are detected. AMD and Intel GPUs are not supported yet.
 - NVML (`pynvml`) is optional and not installed by default; without it the
   detector falls back to `nvidia-smi`.
