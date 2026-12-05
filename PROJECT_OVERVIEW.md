@@ -260,28 +260,185 @@ Planning restrictions: do not modify or create files, install dependencies, impl
 
 ## 9. Development workflow for Codex and OpenCode
 
-The project owner is learning programming and prefers clear explanations, small steps, and exact Windows PowerShell commands.
+This section is the working agreement for AI coding assistants used on OpenCompute. It applies to Codex Desktop, OpenCode, and any other coding agent. The project owner is learning programming, so explanations must be clear, friendly, and step-by-step. Prefer one small, verifiable task at a time.
 
-Coding assistants must:
+### 9.1 Source of truth and initial inspection
 
-1. Inspect the repository before proposing or changing code.
-2. Verify branch, commit, remote synchronization, and working-tree state before work.
-3. Treat repository contents as the source of truth; this overview may become outdated.
-4. Explain current behaviour before proposing changes.
-5. Provide a file-by-file plan before implementation.
-6. Work on one approved phase at a time.
-7. Never silently expand scope.
-8. Preserve API compatibility unless a change is approved.
-9. Avoid unnecessary dependencies.
-10. Follow `docs/SECURITY_ARCHITECTURE.md` for security design.
-11. Distinguish implemented features from planned features.
-12. Run relevant tests and Ruff checks after implementation.
-13. Report exact test results, changed files, limitations, and risks.
-14. Never commit or push without explicit approval.
-15. Avoid destructive Git operations or history rewriting unless separately authorized.
-16. For read-only tasks, do not modify repository state.
+Before doing any work:
 
-Use beginner-friendly language, explain unfamiliar terms, avoid unnecessary jargon and hype, and work in small verifiable steps.
+1. Read this overview, `README.md`, the repository's development instructions (such as `AGENTS.md`, if present), and the documentation relevant to the task.
+2. Inspect the actual source code and tests involved. Do not assume that this overview is perfectly current.
+3. Check the current branch, latest commit, configured remotes, and working-tree status.
+4. Identify uncommitted changes and files that the user may already be editing. Do not overwrite, discard, or reformat unrelated work.
+5. Check the Python version, virtual environment, and existing project tooling before running commands.
+6. Summarize the current implementation and relevant constraints before proposing changes.
+
+Useful read-only PowerShell commands:
+
+```powershell
+git status --short --branch
+git branch --show-current
+git log -1 --oneline
+git remote -v
+python --version
+python -m pytest -q
+ruff check .
+```
+
+Run project commands from the repository root. Activate the existing virtual environment when appropriate:
+
+```powershell
+cd C:\Users\petrh\Documents\OpenCompute
+.\.venv\Scripts\Activate.ps1
+```
+
+If a command fails, explain what failed and why. Do not silently switch environments, install packages, or make unrelated configuration changes.
+
+### 9.2 Plan before implementation
+
+For every non-trivial task, first provide a short plan that includes:
+
+- The goal and what is explicitly out of scope.
+- What the current code does.
+- The files expected to change and why.
+- The proposed design and important alternatives.
+- Compatibility, security, data-loss, and migration risks.
+- Tests to add or update.
+- Acceptance criteria that can be checked objectively.
+
+Wait for explicit approval before implementing a plan when the user has asked for planning or review only. A request to inspect, investigate, explain, or plan is not permission to edit files.
+
+If a task is genuinely tiny and unambiguous, explain the intended change briefly and keep the work narrowly scoped.
+
+### 9.3 Scope and change control
+
+- Work only on the task and phase the user approved.
+- Do not silently add features, refactor unrelated code, rename public APIs, or change defaults.
+- Preserve existing API contracts and Worker Agent compatibility unless the user approves a deliberate breaking change.
+- Prefer the smallest maintainable change that meets the acceptance criteria.
+- Avoid new dependencies unless they solve a demonstrated need. Explain the trade-off first.
+- Do not weaken validation, security checks, TLS verification, local resource policy, or tests to make an implementation pass.
+- Do not add task execution, remote shell functionality, arbitrary code execution, or inference features unless explicitly in scope and supported by the security design.
+- Keep documentation aligned with actual behaviour. Label planned or proposed protections as such; never describe them as implemented prematurely.
+- If repository evidence conflicts with this overview, report the discrepancy and use the actual code and approved project documentation as the basis for the plan.
+
+### 9.4 Implementation and testing discipline
+
+When implementation is approved:
+
+1. Make changes in small logical steps.
+2. Follow existing project structure, naming, typing, validation, and error-handling conventions.
+3. Add or update tests for normal behaviour, invalid input, failure paths, and relevant regressions.
+4. Prefer deterministic tests. Avoid relying on real network services, real hardware, or timing-sensitive sleeps when a test double or injected clock is practical.
+5. Use temporary directories and temporary databases for persistence tests; do not alter real user data.
+6. Check concurrency, rollback, restart, and migration behaviour when relevant.
+7. Run focused tests first, then the full test suite and Ruff checks when practical.
+8. Inspect the final diff for accidental changes, secrets, generated files, unrelated formatting, and misleading documentation.
+9. Report any test or tool that could not be run. Never claim a check passed if it was not run.
+
+Typical verification commands:
+
+```powershell
+python -m pytest -q
+ruff check .
+git diff --check
+git status --short
+git diff --stat
+git diff
+```
+
+Do not automatically format the entire repository if that would modify unrelated files. Format only the files in scope unless the user approves broader formatting.
+
+### 9.5 Git, commits, and pushes
+
+Git operations must be handled conservatively:
+
+- Never commit or push unless the user explicitly authorizes that action.
+- Do not stage files automatically as part of ordinary implementation.
+- Before a commit, show which files will be included and the proposed commit message.
+- Before a push, verify the target branch and remote and explain what will be published.
+- Do not amend commits, force-push, rebase shared history, reset, clean, or delete branches unless the user separately and explicitly authorizes the exact operation.
+- Never discard user changes to obtain a clean working tree.
+- Do not claim a change is on GitHub until the remote operation has succeeded and the resulting commit is verified.
+- After an authorized commit or push, report the commit SHA, branch, files changed, and resulting repository state.
+
+### 9.6 Security and privacy requirements
+
+Security is a design constraint, not a cleanup task to postpone:
+
+- Follow `docs/SECURITY_ARCHITECTURE.md` and `docs/THREAT_MODEL.md`.
+- Treat the architecture document as a specification for planned controls, not evidence that they already exist.
+- Fail closed when authentication, authorization, credential validation, or secure transport is required but unavailable.
+- Never introduce anonymous fallback access to make upgrades easier.
+- Never disable TLS certificate verification or use `verify=False`.
+- Do not log, print, commit, or expose tokens, passwords, private keys, prompts, or other secrets.
+- Do not put credentials in command-line arguments, screenshots, example configuration, or test output.
+- Do not expose the Coordinator to a LAN, public internet, or untrusted clients while required security controls remain unimplemented.
+- Keep worker-owner consent and locally enforced resource policy authoritative. The Coordinator must not override local policy.
+- Avoid collecting or retaining more worker or user data than the feature requires.
+- For security-sensitive design changes, explain the threat addressed, failure modes, and tests before implementation.
+
+### 9.7 Communication style
+
+The coding assistant should:
+
+- Explain unfamiliar terms in plain language.
+- Give exact Windows PowerShell commands when the user needs to run something.
+- Present commands in small groups and explain what each group does.
+- Clearly distinguish a command that only reads information from one that changes files or Git state.
+- Avoid unnecessary jargon, hype, sales language, and long lists of speculative future features.
+- Be honest about uncertainty and limitations.
+- Ask one focused question if a missing decision blocks safe progress; otherwise make a conservative assumption and state it.
+- End with the concrete result and the single next useful step, not a large unsolicited menu.
+
+### 9.8 Recommended task prompt format
+
+When preparing a prompt for Codex or OpenCode, use this structure:
+
+```text
+Task:
+[One specific goal.]
+
+Context:
+[Relevant current architecture and files to inspect.]
+
+Scope:
+[What may be changed.]
+
+Out of scope:
+[What must not be changed or implemented.]
+
+Rules:
+- Inspect the repository and current Git state first.
+- Follow the repository instructions and security architecture.
+- Do not expand the scope or add dependencies without approval.
+- Do not commit or push.
+
+Process:
+1. Summarize the current behaviour.
+2. Present a file-by-file plan.
+3. Implement only after approval (omit this step for read-only tasks).
+4. Run the relevant tests and lint checks.
+5. Inspect and summarize the final diff.
+
+Acceptance criteria:
+[Observable conditions that must be met.]
+
+Final report:
+- What changed (or what was inspected).
+- Files affected.
+- Tests and commands run, with exact results.
+- Limitations and remaining risks.
+- Git branch, commit, and working-tree state.
+```
+
+For a read-only task, say this explicitly: **Do not create, edit, delete, stage, commit, or push any files. Do not install dependencies. Stop after presenting the findings and plan.**
+
+For implementation, say exactly which approved task may be implemented and whether file edits are authorized. Treat commit and push authorization as separate decisions.
+
+### 9.9 Current instruction for the next Codex task
+
+The next task is the Phase 2B.1 SQLite persistence planning exercise described in Section 8. It is read-only. Codex should inspect the current repository, produce a file-by-file implementation plan with schema, migration, transaction, lifecycle, compatibility, and testing details, and then stop for review. It must not implement SQLite until the project owner explicitly approves the plan.
 
 ## 10. Research and technology direction
 
